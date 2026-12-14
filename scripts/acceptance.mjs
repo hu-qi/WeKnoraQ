@@ -414,6 +414,18 @@ const ITEMS = [
       { file: 'docs/acceptance.md', contains: ['原生 HAP'] },
     ],
   },
+  {
+    id: 'a18',
+    scope: 'arch',
+    title: 'grape 平台资产（场景/技能/知识库/需求）与驱动链路',
+    mode: 'automated',
+    checks: [
+      { file: 'docs/platform-assets.md', contains: ['9b3c58c1-b4f8-4b75-9d5e-6fd81684f92b', '5645', '16338', 'issue_id 52116', 'gitcode:huqi/WeKnoraQ'] },
+      { file: 'docs/platform-assets.md', contains: ['无权访问此仓库的知识库', 'scene_count=0', 'grape issues handoff'] },
+      { file: 'skills/weknoraq-architecture/SKILL.md', contains: ['weknoraq'] },
+      { file: 'skills/weknoraq-acceptance/SKILL.md', contains: ['weknoraq'] },
+    ],
+  },
 ];
 
 async function fileExists(relative) {
