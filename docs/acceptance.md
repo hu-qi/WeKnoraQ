@@ -72,10 +72,11 @@ CI 里同一套断言在 `.github/workflows/ci.yml` 的 `js` job 执行，报告
 
 ## 已知缺口（不隐瞒）
 
-1. **鸿蒙真机**：已连 `EMA-AL00U`（OpenHarmony-7.0.0.130 / API 26）并完成
-   **渲染 + 鉴权 + SSE 流式问答**的真实设备验证（截图见 `docs/assets/device-verification/`）；
-   **HAP 安装被设备签名策略阻塞**——本地签名自检通过，但设备不信任 OpenHarmony 测试根
-   （hilog：`GetCertChains from pkcs7 failed`），需华为开发者账号自动签名后重装；
+1. **鸿蒙真机**：已在 `EMA-AL00U`（OpenHarmony-7.0.0.130 / API 26）上**安装并运行原生 HAP**
+   （华为签发证书 + 设备 UDID 绑定 profile），连接页/对话页/我的页均正常渲染，实例配置生效；
+   构建期踩到的 rawfile CORS 白屏已修（`inline-rawfile.mjs` + 单 chunk 构建）。
+   缺口仅一项：仓库包名 `com.weknoraq.app` 尚无 Huawei 签发的 profile，需要用户在 DevEco 里
+   做一次「自动生成签名」；验证时用的是另一份本机已签发 profile 绑定的包名（仓库配置未改动）。
 2. **Android / iOS 真机未验证**：构建已在 CI 出包（APK / 未签名 .app），但本机无这两类设备；
 2. **桌面端只在 macOS 真机启动过**（进程存活 + GUI 注册 + 无 panic），Windows / Linux
    未在真实桌面环境启动；

@@ -29,6 +29,10 @@ RAWFILE="$ROOT/harmony/entry/src/main/resources/rawfile"
 rm -rf "$RAWFILE"
 mkdir -p "$RAWFILE"
 cp -R "$ROOT/mobile/dist/." "$RAWFILE/"
+
+# ArkWeb 用 resource://rawfile/ 加载页面，origin 为 null，外部 ESM/CSS 会被 CORS 拦成白屏。
+# 把单 chunk 的脚本与样式内联进 index.html（mobile/vite.config.ts 已设 inlineDynamicImports）。
+node "$ROOT/scripts/inline-rawfile.mjs" "$RAWFILE"
 echo "rawfile 大小：$(du -sh "$RAWFILE" | cut -f1)"
 
 echo "== 3/3 hvigorw assembleHap =="

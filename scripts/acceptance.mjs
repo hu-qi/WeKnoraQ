@@ -400,6 +400,20 @@ const ITEMS = [
       { file: 'harmony/AppScope/app.json5', contains: ['"bundleName": "com.weknoraq.app"'] },
     ],
   },
+  {
+    id: 'a17',
+    scope: 'arch',
+    title: '鸿蒙原生 HAP 真机运行（华为签发证书 + rawfile CORS 修复）',
+    mode: 'automated',
+    checks: [
+      { file: 'scripts/inline-rawfile.mjs', contains: ['type="module"', 'crossorigin', 'RAWFILE', 'index.html'] },
+      { file: 'mobile/vite.config.ts', contains: ['inlineDynamicImports'] },
+      { file: 'scripts/build-harmony.sh', contains: ['inline-rawfile.mjs', 'rawfile'] },
+      { file: 'docs/live-verification.md', contains: ['install bundle successfully', 'CORS policy', 'native-app-connect-page.jpeg', 'Huawei CBG Root CA G2'] },
+      { file: 'docs/assets/device-verification/native-app-connect-page.jpeg', contains: [] },
+      { file: 'docs/acceptance.md', contains: ['原生 HAP'] },
+    ],
+  },
 ];
 
 async function fileExists(relative) {

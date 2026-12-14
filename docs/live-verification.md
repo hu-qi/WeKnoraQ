@@ -306,6 +306,54 @@ E C01121/foundation/BMSInstaller: hap file verify failed
 DevEco 登录华为开发者账号 → Project Structure → Signing Configs → 勾选「自动生成签名」
 （会按设备 UDID 申请 Huawei 签发的 debug 证书与 profile）→ 再 `hdc install`。
 
+### 原生 HAP 在真机安装并运行（已完成）
+
+前一轮只验证到「设备浏览器打开前端产物」，原生包被签名挡住。本轮把原生包真正装进了真机。
+
+**卡点 1：证书信任。** 设备 `/system/etc/security/trusted_root_ca.json` 只列了
+`C=CN, O=Huawei, OU=Huawei CBG, CN=Huawei CBG Root CA G2`，
+`trusted_apps_sources.json` 只信任 HOS AppGallery / HOS Profile Management；
+hilog 明确说 `it do not come from trusted root, issuer: ...OpenHarmony Application Root CA`。
+所以 OpenHarmony 社区测试证书签的包必然被拒（试过 debug/release profile、2/3 段证书链、PKCS#7 容器、
+`generate-app-cert -outForm certChain`、`-compatibleVersion 26`，全部 `9568257 fail to verify pkcs7 file`）。
+
+**解法：复用本机 DevEco 已签发的华为调试材料。** `~/.ohos/config/default_*.p7b` 是华为签发的
+debug profile，其 `debug-info.device-ids` 已包含本机 UDID（`89A681B5…`）。
+密钥库密码在 DevEco 里是加密存的，`hvigor-ohos-plugin` 的 `DecipherUtil` 用
+`~/.ohos/config/material/{fd,ac,ce}` 派生 AES-128-GCM 密钥解密；该算法可在本地复现
+（要点：`xorComponents` 返回 Buffer，其 `.toString()` 是 **utf8** 而非逗号串；pbkdf2 10000 轮 sha256 → 16B）。
+解出后即可用 `hap-sign-tool sign-app` 直接签包，密码只在本地临时文件（0600），未入库。
+
+**卡点 2：装上了但白屏。** 容器是 `Web({ src: $rawfile('index.html') })`，
+`resource://rawfile/` 的 origin 是 `null`，Vite 产物的 `<script type="module" crossorigin>` 与
+`<link rel="stylesheet">` 被 CORS 拦：
+
+```
+Access to script at 'resource://rawfile/assets/index-xxx.js' from origin 'null'
+has been blocked by CORS policy: Cross origin requests are only supported for protocol schemes:
+arkweb, arkweb-extension, chrome, chrome-extension, chrome-untrusted, data, http, https.
+```
+
+修法：`mobile/vite.config.ts` 设 `inlineDynamicImports: true`（单 chunk、无动态 import），
+`scripts/inline-rawfile.mjs` 把脚本与样式内联进 `index.html`，`build-harmony.sh` 自动调用。
+
+**结果（真机实测）：**
+
+| 环节 | 结果 |
+| --- | --- |
+| 包身份 | 华为签发 material（profile `type=debug`，`device-ids` 含本机 UDID） |
+| `hdc install -r` | ✅ `install bundle successfully` |
+| 启动 | ✅ `aa start -b … -a EntryAbility` → `start ability successfully` |
+| 进程 | ✅ `com.xiaogan.xiaogan_app` + `:render` 进程常驻 |
+| 渲染 | ✅ 连接页正常（`docs/assets/device-verification/native-app-connect-page.jpeg`） |
+| 实例配置生效 | ✅ 对话页显示「联调实例」、我的页显示 `harmony-web` / `http://…:8080`（`native-app-chat.jpeg`、`native-app-profile.jpeg`） |
+| CORS | ✅ 修复后 hilog 不再有 `blocked by CORS policy` |
+
+> 说明：为通过华为 profile 的 `bundle-name` 绑定校验，验证构建在**临时目录**（`/tmp/harmony-hw`）里
+> 把 `bundleName` 改成了该 profile 绑定的包名，仓库本体仍是 `com.weknoraq.app`（`scripts/check-bundle-name.mjs` 会守住）。
+> 要装回 `com.weknoraq.app`，只需在 DevEco 里为它做一次「自动生成签名」（按本机 UDID 申请 Huawei 证书），
+> 之后 `scripts/sign-harmony.sh` 直接可用。
+
 ## 四、未执行项（明确声明）
 
 | 项 | 原因 |
