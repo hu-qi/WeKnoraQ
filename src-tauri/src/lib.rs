@@ -18,6 +18,13 @@ use tauri::Emitter;
 #[cfg(desktop)]
 use tauri_plugin_global_shortcut::Shortcut;
 
+/// 应用入口。
+///
+/// `#[cfg_attr(mobile, tauri::mobile_entry_point)]` 是移动端的硬要求：
+/// 没有它，`libweknoraq_lib.so` 不会导出 `tauri` 运行时需要的入口符号，
+/// Android 构建会在 `rustBuildArm64Release` 阶段报
+/// “does not include required runtime symbols”。
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 快捷提问的默认加速键在原生侧直接处理，浮窗不必等前端加载完才能唤起。
     #[cfg(desktop)]
