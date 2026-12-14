@@ -45,6 +45,33 @@ OHOS_TAURI_REV: 待填入
 
 ## 三、构建流程
 
+### 已实测：未签名 HAP 可构建
+
+本机用 DevEco 命令行工具（hvigorw 6.24.2 + SDK 26.0.0.105）真实构建成功：
+
+```bash
+scripts/build-harmony.sh
+# …
+# > hvigor WARN: No signingConfig found for product default
+# > hvigor BUILD SUCCESSFUL in 3 s 255 ms
+# 产物：harmony/entry/build/default/outputs/default/entry-default-unsigned.hap（5.9 MB）
+```
+
+`harmony/` 是**壳工程**：ArkTS 侧只有一个 `Web` 组件加载 `entry/src/main/resources/rawfile/index.html`
+（即 `mobile/dist` 的副本，由脚本同步），业务逻辑与桌面端/Web 端共用同一份产物，
+不存在「三套实现各写一遍」。因此 HAP 构建**不依赖** Tauri 的 ohos 移植仓库是否可达。
+
+构建中撞到并修掉的两处真实 schema 问题（hvigor 6.x）：
+
+| 错误 | 原因 | 修法 |
+| --- | --- | --- |
+| `property name must be valid`（`app.products[0].buildOption.arkOptions`） | 6.x 不接受 `arkOptions.runtimeOnly` | 删除该字段 |
+| `platform version '6.0.0' and API version '26' … do not match` | `compatibleSdkVersion` 必须与本机 `sdk-pkg.json` 的 `platformVersion` 对齐 | 改成 `"26.0.0(26)"` |
+
+### 完整流程（含 Tauri 原生库路线）
+
+若要走「Tauri 原生（Rust）而非 Web 容器壳」的路线，需要 §二的移植仓库：
+
 ```bash
 # 1. 前端产物（Tauri 的 frontendDist 指向 mobile/dist）
 pnpm mobile:build

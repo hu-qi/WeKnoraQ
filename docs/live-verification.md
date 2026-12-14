@@ -119,6 +119,28 @@ TODO 四项（如实报告，不伪装通过）：
 
 锁定表与补齐命令见 `docs/harmony-toolchain.md`。
 
+## 三·补充、跨平台桌面启动冒烟（Windows / Linux，CI 内真实执行）
+
+macOS 只能证明「macOS 能起来」。Windows / Linux 通过
+`.github/workflows/desktop-launch.yml` 在真实 runner 上构建并启动：
+
+```bash
+# Linux：xvfb 提供虚拟显示
+bash scripts/launch-smoke.sh src-tauri/target/debug/weknoraq
+# Windows：Start-Process + HasExited 判定
+pwsh -File scripts/launch-smoke.ps1 -Bin "src-tauri\target\debug\weknoraq.exe"
+```
+
+首轮跑出两个只有真实环境才暴露的问题，都已修：
+
+| 平台 | 失败现象 | 根因 | 修法 |
+| --- | --- | --- | --- |
+| Windows | `cargo build` 失败：`icons/icon.ico not found; required for generating a Windows Resource file` | 仓库只有 `icon.png`，tauri-build 在 Windows 上需要 `icon.ico` | `pnpm tauri icon src-tauri/icons/icon.png` 生成 ico/icns/android/ios 全套 |
+| Linux | 启动 step 以 **143** 退出（进程其实起来了） | 清理阶段 `pkill -f 'weknoraq$'` 连带结束了脚本自身进程组 | 改为按精确路径 `target/debug/weknoraq` 清理、忽略失败并显式 `exit 0` |
+
+判定口径：12 秒后进程仍存活 + 日志里没有 `panicked at` / `error while running`。
+只验「能起来」，不做交互验证——交互需要人，不在这里假装。
+
 ## 四、未执行项（明确声明）
 
 | 项 | 原因 |

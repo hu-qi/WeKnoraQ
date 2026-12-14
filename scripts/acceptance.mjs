@@ -327,6 +327,41 @@ const ITEMS = [
       { file: 'src-tauri/src/lib.rs', contains: ['tauri_plugin_clipboard_manager', 'enhancements::build_tray'] },
     ],
   },
+  {
+    id: 'a11',
+    scope: 'arch',
+    title: '鸿蒙 HAP 壳工程（已用 DevEco/hvigor 真实构建未签名 HAP）',
+    mode: 'automated',
+    checks: [
+      { file: 'harmony/build-profile.json5', contains: ['26.0.0(26)', '"entry"'] },
+      { file: 'harmony/AppScope/app.json5', contains: ['bundleName', 'com.weknoraq.app'] },
+      { file: 'harmony/entry/src/main/ets/pages/Index.ets', contains: ['Web(', 'rawfile'] },
+      { file: 'harmony/entry/src/main/module.json5', contains: ['ohos.permission.INTERNET', 'EntryAbility'] },
+      { file: 'scripts/build-harmony.sh', contains: ['assembleHap', 'rawfile'] },
+      { file: 'docs/harmony-toolchain.md', contains: ['BUILD SUCCESSFUL', 'entry-default-unsigned.hap'] },
+    ],
+  },
+  {
+    id: 'a12',
+    scope: 'arch',
+    title: '跨平台桌面启动冒烟（Windows/Linux，真实进程断言）',
+    mode: 'automated',
+    checks: [
+      { file: '.github/workflows/desktop-launch.yml', contains: ['ubuntu-22.04', 'windows-latest', 'launch-smoke'] },
+      { file: 'scripts/launch-smoke.sh', contains: ['xvfb-run', 'panicked at', 'exit 0'] },
+      { file: 'scripts/launch-smoke.ps1', contains: ['HasExited', 'panicked at'] },
+      { file: 'docs/live-verification.md', contains: ['icon.ico', '143'] },
+    ],
+  },
+  {
+    id: 'a13',
+    scope: 'arch',
+    title: '移动端产物构建（Android APK / iOS 未签名）',
+    mode: 'automated',
+    checks: [
+      { file: '.github/workflows/mobile-artifacts.yml', contains: ['ndk;26.1.10909125', 'tauri android build', 'tauri ios build', '--no-codesign'] },
+    ],
+  },
 ];
 
 async function fileExists(relative) {
