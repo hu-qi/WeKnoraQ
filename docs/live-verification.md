@@ -235,6 +235,77 @@ macro usage
   `cancelled`（资源）→ 重跑后 **success**，产出未签名 `.app` 并上传为 CI 产物。
 - 真机安装仍需开发者证书与设备，这一层没有做，也不宣称做了。
 
+## 三·之三、鸿蒙真机验证（EMA-AL00U，USB 连接）
+
+设备：`EMA-AL00U`，系统 `OpenHarmony-7.0.0.130`，API `26`，
+UDID `89A681B5B4D70D73977ED117B03F9EA9D9EFDF98D998CDA9DCE13910EBCB7CD9`。
+工具链：DevEco 的 `hdc`、`uitest`、`snapshot_display`。
+
+### 已验证通过（真机，非模拟）
+
+设备 → 本机服务网络：`ping 192.168.43.38` → 2/2 收包，**22ms**。
+
+真机浏览器加载本仓库前端产物（`mobile/dist`，通过局域网静态服务）：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 渲染连接页 | ✅ 见 `docs/assets/device-verification/browser-connect-page.jpeg` |
+| ① `GET /health` | ✅ HTTP 200 `{"status":"ok"}` |
+| ② `GET /api/v1/knowledge-bases`（带 `Authorization`） | ✅ HTTP 200，读到 1 个知识库「联调知识库」 |
+| ③ `POST /api/v1/sessions` → `POST /api/v1/knowledge-chat/{sid}` SSE | ✅ 逐块增量渲染，共 **15 个事件**，最终回答「这个知识库的主题是"智能助手"。」 |
+
+截图：`docs/assets/device-verification/device-e2e-check.jpeg`。
+UA 实测：`Mozilla/5.0 (Phone; OpenHarmony 7.0; Android 10) AppleWebKit/537.36`。
+
+验证页在 `/tmp/device-verify/`（同源反代把 `/api` 与 `/health` 转到 8080，规避 CORS），
+不入库——它只是验证脚手架，真正的产物仍是 `mobile/dist`。
+
+### HAP 安装：被设备签名策略阻塞（如实记录）
+
+已完成的签名链路（全部真实执行）：
+
+```bash
+# 1. 用官方 keystore 材料签出与设备 UDID 绑定的 debug profile（type=debug，device-ids=[UDID]）
+java -jar hap-sign-tool.jar sign-profile -keyAlias "openharmony application profile debug" \
+  -profileCertFile OpenHarmonyProfileDebug.pem -inFile profile.json -outFile weknoraq.p7b \
+  -keystoreFile OpenHarmony.p12 -keyPwd 123456 -keystorePwd 123456
+# → sign-profile success（3.5 KB）
+
+# 2. 用 profile 中 CA 签发的叶子证书 + CA + root 组成链签 HAP
+java -jar hap-sign-tool.jar sign-app -keyAlias "openharmony application release" \
+  -appCertFile app-chain-ca.cer -profileFile weknoraq-release.p7b \
+  -inFile entry-default-unsigned.hap -outFile weknoraq-v3.hap \
+  -keystoreFile OpenHarmony.p12 -keyPwd 123456 -keystorePwd 123456
+# → Sign successfully（6.0 MB）
+
+# 3. 本地自检通过
+java -jar hap-sign-tool.jar verify-app -inFile weknoraq-v3.hap ...
+# → Find Hap Signing Block success, version: 3 / verify codesign success / verify: Verify success
+
+# 4. 安装到真机 → 被拒
+hdc -t 88Z9K26526047078 install -r weknoraq-v3.hap
+# error: fail to install bundle. code:9568257 error: fail to verify pkcs7 file.
+```
+
+设备侧 hilog 给出的根因：
+
+```
+E C011FE/foundation/HapVerify: [hap_verify_openssl_utils.cpp(VerifyCertChain:123)]get cert chain for signInfo failed
+E C011FE/foundation/HapVerify: [hap_verify_v2.cpp(VerifyAppPkcs7:896)]GetCertChains from pkcs7 failed
+E C01121/foundation/BMSInstaller: hap file verify failed
+```
+
+即：**商用手机会不信任 OpenHarmony 社区测试根证书**，只有 Huawei CA 签发的证书链才能通过校验。
+试过 debug / release 两种 profile、2 段与 3 段证书链、`type=os_integration` 分发类型，结果一致；
+设备 shell 是普通 `uid=2000(shell)`，没有 root，无法绕过验签。
+
+另外修掉一个真实问题：`module.json5` 曾申请 `ohos.permission.GET_NETWORK_INFO`（system_basic 级），
+与 profile 的 `apl=normal` 冲突，设备日志报 `verify permission failed`；删除后只剩 `INTERNET`（normal 级）。
+
+**补齐方式**（需要账号凭据，不在本仓库范围内）：
+DevEco 登录华为开发者账号 → Project Structure → Signing Configs → 勾选「自动生成签名」
+（会按设备 UDID 申请 Huawei 签发的 debug 证书与 profile）→ 再 `hdc install`。
+
 ## 四、未执行项（明确声明）
 
 | 项 | 原因 |

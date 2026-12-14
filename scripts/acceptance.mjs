@@ -374,6 +374,18 @@ const ITEMS = [
       { file: 'docs/live-verification.md', contains: ['aarch64-linux-android', '13 个编译错误'] },
     ],
   },
+  {
+    id: 'a15',
+    scope: 'arch',
+    title: '鸿蒙真机验证（EMA-AL00U：渲染 / 鉴权 / SSE；安装阻塞已记录）',
+    mode: 'automated',
+    checks: [
+      { file: 'docs/live-verification.md', contains: ['EMA-AL00U', 'OpenHarmony-7.0.0.130', '15 个事件', 'GetCertChains', 'device-verification'] },
+      { file: 'docs/assets/device-verification/browser-connect-page.jpeg', contains: [] },
+      { file: 'harmony/entry/src/main/module.json5', contains: ['ohos.permission.INTERNET', 'EntryAbility'] },
+      { file: 'docs/acceptance.md', contains: ['鸿蒙真机'] },
+    ],
+  },
 ];
 
 async function fileExists(relative) {
