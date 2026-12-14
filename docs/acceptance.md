@@ -72,8 +72,9 @@ CI 里同一套断言在 `.github/workflows/ci.yml` 的 `js` job 执行，报告
 
 ## 已知缺口（不隐瞒）
 
-1. **移动端真机未验证**：本机无 Android SDK、无 iOS 设备、无鸿蒙设备；HAP 构建与签名
-   依赖 `docs/harmony-toolchain.md` 里标注的待锁定项（移植仓库 commit、签名材料）；
+1. **移动端真机未验证**：本机无 Android SDK、无 iOS 设备、无鸿蒙设备。
+   Android/iOS 的**构建**已进 CI（真实 SDK/NDK/Xcode，见 `.github/workflows/mobile-artifacts.yml`），
+   鸿蒙**未签名 HAP** 已在本机用 hvigorw 真实产出；缺的是真机安装、HAP 签名（需开发者证书）；
 2. **桌面端只在 macOS 真机启动过**（进程存活 + GUI 注册 + 无 panic），Windows / Linux
    未在真实桌面环境启动；
 3. **上游已验证真实模型**：实例先接本地模拟模型跑通链路，再换成本机 Ollama

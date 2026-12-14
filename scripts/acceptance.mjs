@@ -359,7 +359,7 @@ const ITEMS = [
     title: '移动端产物构建（Android APK / iOS 未签名）',
     mode: 'automated',
     checks: [
-      { file: '.github/workflows/mobile-artifacts.yml', contains: ['ndk;26.1.10909125', 'tauri android build', 'tauri ios build', '--no-codesign'] },
+      { file: '.github/workflows/mobile-artifacts.yml', contains: ['ndk;26.1.10909125', 'tauri android build', 'tauri ios build', '--no-sign'] },
     ],
   },
   {

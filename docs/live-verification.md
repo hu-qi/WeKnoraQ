@@ -209,6 +209,23 @@ cargo test --lib                               # 6 passed
 
 iOS 侧同样只受影响于桌面 API，条件编译修好后应可编译；签名与真机安装仍需证书与设备。
 
+### 第二轮：缺 `mobile_entry_point` 宏
+
+条件编译修好后 Gradle 仍在 `:app:rustBuildArm64Release` 失败：
+
+```
+Error failed to validate library: Library from .../libweknoraq_lib.so does not include
+required runtime symbols. This means you are likely missing the tauri::mobile_entry_point
+macro usage
+```
+
+`run()` 少了 `#[cfg_attr(mobile, tauri::mobile_entry_point)]`。桌面端不需要这个宏，
+所以在此之前从未暴露；移动端产物必须由它导出 tauri 运行时入口符号。
+补上后本地 `cargo check --target aarch64-linux-android` 通过。
+
+两处缺陷都不是「写错代码」，而是「桌面视角写出的代码在移动端不成立」——
+正是「只跑桌面 CI」永远发现不了的那一类。
+
 ## 四、未执行项（明确声明）
 
 | 项 | 原因 |

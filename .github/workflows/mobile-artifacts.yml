@@ -120,7 +120,8 @@ jobs:
         run: pnpm tauri ios init --ci
 
       - name: 构建（不签名）
-        run: pnpm tauri ios build --no-codesign --debug
+        # tauri 2.13 的参数是 --no-sign（--no-codesign 不存在，会报 unexpected argument）
+        run: pnpm tauri ios build --no-sign --debug
 
       - name: 列出产物
         if: always()
