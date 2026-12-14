@@ -1,0 +1,8 @@
+packages:
+  - 'packages/*'
+  - 'mobile'
+
+# pnpm 默认拦截依赖的构建脚本；这两项需要执行安装期脚本（esbuild 二进制、vue-demi 的 Vue 版本适配）。
+allowBuilds:
+  esbuild: true
+  vue-demi: true

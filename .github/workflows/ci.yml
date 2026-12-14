@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: '1'
+  NODE_VERSION: '22'
+  PNPM_VERSION: '10'
+
+jobs:
+  js:
+    name: TypeScript / 单测 / 验收
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile=false
+
+      - name: Typecheck (shared packages)
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Acceptance (8 + 8 checklist)
+        run: pnpm acceptance
+
+      - name: Upload acceptance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-report
+          path: docs/acceptance-report.md
+          if-no-files-found: warn
+
+  mobile:
+    name: 移动端构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile=false
+
+      - name: Build mobile bundle (vue-tsc + vite)
+        run: pnpm --filter @weknoraq/mobile build
+
+      - name: Upload mobile dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-dist
+          path: mobile/dist
+          if-no-files-found: error
+
+  rust:
+    name: Rust 宿主 (fmt / manifest / check)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config \
+            libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Cargo manifest resolves
+        working-directory: src-tauri
+        run: cargo metadata --no-deps --format-version 1 > /dev/null
+
+      - name: Format check
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Cargo check
+        working-directory: src-tauri
+        run: cargo check --all-targets
+
+      - name: Cargo tests (naming / sanitisation)
+        working-directory: src-tauri
+        run: cargo test --lib
+
+  config:
+    name: 构建配置一致性
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Validate Tauri configs
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8'));console.log('tauri.conf.json OK')"
+          node -e "JSON.parse(require('fs').readFileSync('src-tauri/tauri.desktop.conf.json','utf8'));console.log('tauri.desktop.conf.json OK')"
+          node -e "JSON.parse(require('fs').readFileSync('src-tauri/capabilities/default.json','utf8'));console.log('capabilities OK')"
+
+      - name: Validate six-platform build matrix
+        run: |
+          bash -n scripts/build-matrix.sh
+          for target in mobile:android mobile:ios mobile:ohos desktop:windows desktop:macos desktop:linux; do
+            grep -q "${target%:*}:${target#*:}" scripts/build-matrix.sh || { echo "missing $target"; exit 1; }
+          done
+          echo "build matrix OK"

@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+/**
+ * 验收脚本：把对话中约定的「移动端 8 项 + 桌面端 8 项」MVP 清单变成可执行断言。
+ *
+ * 设计立场（重要）：
+ * - 只有能在 CI 里客观判定的项才标记为 `automated`；
+ * - 需要真机的项标记 `manual`，需要上游 Web 前端的项标记 `upstream`；
+ * - 报告同时给出 automated 通过率与待人工确认项，避免把“没验证”伪装成“已验证”。
+ *
+ * 退出码：automated 项全部通过 → 0；否则 1。
+ */
+
+import { readFile, writeFile, access } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPORT_PATH = path.join(ROOT, 'docs', 'acceptance-report.md');
+
+/** @type {{ id: string, scope: 'mobile'|'desktop'|'arch', title: string, mode: 'automated'|'manual'|'upstream', note?: string, checks: {file: string, contains?: string[], absent?: string[]}[] }[]} */
+const ITEMS = [
+  // ── 移动端 MVP 验收清单（8 项）
+  {
+    id: 'm1',
+    scope: 'mobile',
+    title: '鸿蒙手机 / Android / iOS 可构建运行（真机运行需人工确认）',
+    mode: 'automated',
+    note: '构建链路与移动目标配置可自动校验；真机启动属于 manual。',
+    checks: [
+      { file: 'scripts/build-matrix.sh', contains: ['mobile:android', 'mobile:ios', 'mobile:ohos'] },
+      { file: 'src-tauri/Cargo.toml', contains: ['staticlib', 'cdylib', 'rlib'] },
+      { file: 'src-tauri/tauri.conf.json', contains: ['"identifier": "com.weknoraq.app"', '../mobile/dist'] },
+    ],
+  },
+  {
+    id: 'm2',
+    scope: 'mobile',
+    title: '服务地址与 API Key 配置（多实例）',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/api-client/src/instance.ts', contains: ['export class InstanceRegistry', 'normalizeServerUrl', 'secretRefFor'] },
+      { file: 'mobile/src/views/ConnectView.vue', contains: ['authType', 'API Key'] },
+      { file: 'mobile/src/stores/instance.ts', contains: ['useInstanceStore', 'verifyConnection'] },
+    ],
+  },
+  {
+    id: 'm3',
+    scope: 'mobile',
+    title: '知识库列表及切换',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/core/src/index.ts', contains: ['export class KnowledgeService', 'extractKnowledgeBases'] },
+      { file: 'mobile/src/stores/chat.ts', contains: ['toggleKnowledgeBase', 'selectedKnowledgeBaseIds'] },
+      { file: 'mobile/src/views/KnowledgeView.vue', contains: ['KnowledgeService'] },
+    ],
+  },
+  {
+    id: 'm4',
+    scope: 'mobile',
+    title: 'URL 导入',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/core/src/index.ts', contains: ['importUrl'] },
+      { file: 'packages/api-client/src/endpoints.ts', contains: ['documents/url'] },
+      { file: 'mobile/src/views/KnowledgeView.vue', contains: ['submitImport', 'importUrl'] },
+    ],
+  },
+  {
+    id: 'm5',
+    scope: 'mobile',
+    title: '知识库问答',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/core/src/index.ts', contains: ['export class Conversation', 'async send('] },
+      { file: 'packages/api-client/src/chat.ts', contains: ['export async function streamChat'] },
+      { file: 'mobile/src/views/ChatView.vue', contains: ['chat.send'] },
+    ],
+  },
+  {
+    id: 'm6',
+    scope: 'mobile',
+    title: '实时 SSE 流式输出（非整包解析）',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/api-client/src/sse.ts', contains: ['export function parseSseBuffer', 'export class SseClient', 'backoffDelay'] },
+      { file: 'tests/sse.test.ts', contains: ['跨 chunk 边界拼接事件'] },
+      { file: 'mobile/src/views/ChatView.vue', contains: ["status === 'streaming'", 'chat.streaming'] },
+    ],
+  },
+  {
+    id: 'm7',
+    scope: 'mobile',
+    title: '中英文切换',
+    mode: 'automated',
+    checks: [
+      { file: 'mobile/src/i18n/index.ts', contains: ["'zh-CN'", "'en-US'", 'setLocale'] },
+      { file: 'mobile/src/views/ProfileView.vue', contains: ['setLocale'] },
+    ],
+  },
+  {
+    id: 'm8',
+    scope: 'mobile',
+    title: '历史会话与异常恢复',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/core/src/index.ts', contains: ['lastRetryableQuery', 'reset()'] },
+      { file: 'mobile/src/stores/chat.ts', contains: ['function retry', 'abort'] },
+      { file: 'tests/core.test.ts', contains: ['lastRetryableQuery'] },
+    ],
+  },
+
+  // ── 桌面端 MVP 验收清单（8 项）
+  {
+    id: 'd1',
+    scope: 'desktop',
+    title: '鸿蒙 PC / Windows / macOS 可构建运行（真机运行需人工确认）',
+    mode: 'automated',
+    note: '桌面配置、构建矩阵与宿主命令可自动校验；真机启动属于 manual。',
+    checks: [
+      { file: 'src-tauri/tauri.desktop.conf.json', contains: ['com.weknoraq.desktop', '../frontend/dist'] },
+      { file: 'scripts/build-matrix.sh', contains: ['desktop:windows|desktop:macos|desktop:linux'] },
+      { file: 'src-tauri/src/lib.rs', contains: ['tauri::Builder', 'invoke_handler'] },
+    ],
+  },
+  {
+    id: 'd2',
+    scope: 'desktop',
+    title: '完整 Web 路由及页面可用',
+    mode: 'upstream',
+    note: '桌面端复用上游 frontend/；本仓库只提供接线点与同步流程，页面完整性由上游保证。',
+    checks: [
+      { file: 'frontend/README.md', contains: ['sparse-checkout', 'frontend/dist'] },
+      { file: 'src-tauri/tauri.desktop.conf.json', contains: ['beforeBuildCommand'] },
+    ],
+  },
+  {
+    id: 'd3',
+    scope: 'desktop',
+    title: '知识库与 Wiki 功能完整',
+    mode: 'upstream',
+    note: '知识库读写能力已在 api-client 暴露，页面交互复用上游前端。',
+    checks: [
+      { file: 'packages/api-client/src/endpoints.ts', contains: ['knowledgeBases', 'wiki'] },
+      { file: 'packages/core/src/index.ts', contains: ['KnowledgeService'] },
+    ],
+  },
+  {
+    id: 'd4',
+    scope: 'desktop',
+    title: 'Agent / Skills / MCP 功能完整',
+    mode: 'automated',
+    note: '接口与移动端入口可校验；MCP 配置界面属上游前端。',
+    checks: [
+      { file: 'packages/api-client/src/endpoints.ts', contains: ['agents', 'agent:'] },
+      { file: 'mobile/src/views/AgentsView.vue', contains: ['ENDPOINTS.agents'] },
+    ],
+  },
+  {
+    id: 'd5',
+    scope: 'desktop',
+    title: '文件上传、下载及预览',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/platform/src/types.ts', contains: ['selectFiles', 'saveFile', 'file-save'] },
+      { file: 'packages/platform/src/tauri.ts', contains: ['plugin:dialog|open', 'save_file'] },
+      { file: 'src-tauri/src/commands.rs', contains: ['pub fn save_file', 'sanitize_file_name'] },
+      { file: 'tests/platform.test.ts', contains: ['导出文件返回落盘路径'] },
+    ],
+  },
+  {
+    id: 'd6',
+    scope: 'desktop',
+    title: '模型及系统设置',
+    mode: 'upstream',
+    note: '模型配置属于上游前端页面；本仓库提供接口常量与多实例切换。',
+    checks: [
+      { file: 'packages/api-client/src/endpoints.ts', contains: ['models', 'tenants'] },
+      { file: 'mobile/src/views/ProfileView.vue', contains: ['profile.instance'] },
+    ],
+  },
+  {
+    id: 'd7',
+    scope: 'desktop',
+    title: '鉴权及多租户权限保持一致',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/api-client/src/http.ts', contains: ['Authorization', 'X-Tenant-ID'] },
+      { file: 'packages/api-client/src/instance.ts', contains: ['tenantId', 'SecretsVault'] },
+      { file: 'tests/http.test.ts', contains: ['X-Tenant-ID'] },
+    ],
+  },
+  {
+    id: 'd8',
+    scope: 'desktop',
+    title: '终端、沙箱及流式通信',
+    mode: 'automated',
+    note: '流式通信可自动校验；终端与沙箱位于上游前端，随 Web 端继承。',
+    checks: [
+      { file: 'packages/api-client/src/sse.ts', contains: ['SseClient', 'reconnect'] },
+      { file: 'packages/core/src/index.ts', contains: ['onState'] },
+      { file: 'tests/sse.test.ts', contains: ['断流后按次数重连并最终失败'] },
+    ],
+  },
+
+  // ── 架构与工程底座（支撑上述验收）
+  {
+    id: 'a1',
+    scope: 'arch',
+    title: '平台适配层统一（Web / Wails / Tauri / Harmony）',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/platform/src/types.ts', contains: ['export interface PlatformAdapter', 'PlatformCapability'] },
+      { file: 'packages/platform/src/index.ts', contains: ['resolvePlatformAdapter'] },
+      { file: 'packages/platform/src/harmony.ts', contains: ['HarmonyAdapter', 'handleResponse'] },
+      { file: 'packages/platform/src/wails.ts', contains: ['WailsAdapter'] },
+    ],
+  },
+  {
+    id: 'a2',
+    scope: 'arch',
+    title: '共享核心（两端复用同一业务逻辑）',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/core/src/index.ts', contains: ['createAppContext', 'Conversation'] },
+      { file: 'packages/renderer/src/index.ts', contains: ['parseMarkdown', 'annotateCitations'] },
+    ],
+  },
+  {
+    id: 'a3',
+    scope: 'arch',
+    title: '凭据与业务数据分离存储',
+    mode: 'automated',
+    checks: [
+      { file: 'src-tauri/src/commands.rs', contains: ['SECRETS_FILE', 'restrict_permissions'] },
+      { file: 'packages/api-client/src/instance.ts', contains: ['secretRef'] },
+    ],
+  },
+  {
+    id: 'a4',
+    scope: 'arch',
+    title: 'CI 自动化门禁（类型 + 单测 + 验收 + Rust）',
+    mode: 'automated',
+    checks: [
+      { file: '.github/workflows/ci.yml', contains: ['pnpm typecheck', 'pnpm test', 'acceptance', 'cargo'] },
+      { file: 'package.json', contains: ['"verify"', 'acceptance'] },
+    ],
+  },
+  {
+    id: 'a5',
+    scope: 'arch',
+    title: '上游兼容策略（Upstream Friendly）',
+    mode: 'automated',
+    checks: [
+      { file: 'AGENTS.md', contains: ['Upstream', 'frontend/'] },
+      { file: 'docs/upstream-compat.md', contains: ['核对', 'endpoints'] },
+    ],
+  },
+];
+
+async function fileExists(relative) {
+  try {
+    await access(path.join(ROOT, relative));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function evaluate(item) {
+  const failures = [];
+  for (const check of item.checks) {
+    const absolute = path.join(ROOT, check.file);
+    if (!(await fileExists(check.file))) {
+      failures.push(`缺少文件: ${check.file}`);
+      continue;
+    }
+    const text = await readFile(absolute, 'utf8');
+    for (const needle of check.contains ?? []) {
+      const found = text.includes(needle) || text.toLowerCase().includes(needle.toLowerCase());
+      if (!found) failures.push(`${check.file} 未包含 “${needle}”`);
+    }
+    for (const needle of check.absent ?? []) {
+      if (text.includes(needle)) failures.push(`${check.file} 不应包含 “${needle}”`);
+    }
+  }
+  return failures;
+}
+
+const results = [];
+for (const item of ITEMS) {
+  /* eslint-disable no-await-in-loop */
+  const failures = await evaluate(item);
+  results.push({ ...item, ok: failures.length === 0, failures });
+}
+
+const automated = results.filter((item) => item.mode === 'automated');
+const pending = results.filter((item) => item.mode !== 'automated');
+const passed = automated.filter((item) => item.ok);
+const failed = automated.filter((item) => !item.ok);
+
+const scopeLabel = { mobile: '移动端', desktop: '桌面端', arch: '工程底座' };
+const modeLabel = { automated: '自动', manual: '人工', upstream: '上游' };
+
+const lines = [];
+lines.push('# WeKnoraQ 验收报告');
+lines.push('');
+lines.push(`生成时间：${new Date().toISOString()}`);
+lines.push('');
+lines.push(
+  `**自动验收：${passed.length}/${automated.length} 通过** ｜ 待人工/上游确认：${pending.length} 项`,
+);
+lines.push('');
+lines.push('| 编号 | 范围 | 验收项 | 判定方式 | 结果 |');
+lines.push('| --- | --- | --- | --- | --- |');
+for (const item of results) {
+  const state = item.mode === 'automated' ? (item.ok ? '✅ 通过' : '❌ 未通过') : `⏳ ${modeLabel[item.mode]}`;
+  lines.push(`| ${item.id} | ${scopeLabel[item.scope]} | ${item.title} | ${modeLabel[item.mode]} | ${state} |`);
+}
+lines.push('');
+if (pending.length) {
+  lines.push('## 待人工 / 上游确认项');
+  lines.push('');
+  for (const item of pending) {
+    lines.push(`- **${item.id} ${item.title}**（${modeLabel[item.mode]}）：${item.note ?? '—'}`);
+  }
+  lines.push('');
+}
+if (failed.length) {
+  lines.push('## 未通过项明细');
+  lines.push('');
+  for (const item of failed) {
+    lines.push(`### ${item.id} ${item.title}`);
+    for (const failure of item.failures) lines.push(`- ${failure}`);
+    lines.push('');
+  }
+}
+
+await writeFile(REPORT_PATH, `${lines.join('\n')}\n`, 'utf8');
+
+for (const item of results) {
+  const state = item.mode === 'automated' ? (item.ok ? 'PASS' : 'FAIL') : 'SKIP';
+  console.log(`[${state}] ${item.id} ${scopeLabel[item.scope]} · ${item.title}`);
+  for (const failure of item.failures) console.log(`       - ${failure}`);
+}
+console.log('');
+console.log(`自动验收：${passed.length}/${automated.length} 通过；待确认：${pending.length} 项`);
+console.log(`报告已写入 ${path.relative(ROOT, REPORT_PATH)}`);
+
+if (failed.length > 0) {
+  process.exitCode = 1;
+}

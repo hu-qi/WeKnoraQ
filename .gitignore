@@ -1,0 +1,28 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+*.tsbuildinfo
+mobile/dist/
+packages/*/dist/
+
+# rust / tauri
+src-tauri/target/
+target/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/apple/build/
+
+# test / coverage
+coverage/
+test-results/
+
+# local state
+.env
+.env.local
+.DS_Store
+*.log
+
+# acceptance artifacts (regenerated in CI)
+docs/acceptance-report.md
