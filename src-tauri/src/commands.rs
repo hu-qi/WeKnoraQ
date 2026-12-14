@@ -134,7 +134,10 @@ pub fn open_external(url: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let program = ("open", vec![url]);
     #[cfg(target_os = "windows")]
-    let program = ("cmd", vec!["/C".to_string(), "start".to_string(), String::new(), url]);
+    let program = (
+        "cmd",
+        vec!["/C".to_string(), "start".to_string(), String::new(), url],
+    );
     #[cfg(all(unix, not(target_os = "macos")))]
     let program = ("xdg-open", vec![url]);
 
@@ -152,7 +155,9 @@ pub fn notify(app: AppHandle, title: String, body: String, silent: bool) -> Resu
     if silent {
         builder = builder.silent();
     }
-    builder.show().map_err(|error| format!("发送通知失败: {error}"))
+    builder
+        .show()
+        .map_err(|error| format!("发送通知失败: {error}"))
 }
 
 /// 系统分享：桌面端不提供系统级分享通道，明确返回 false 由前端降级为复制链接。
