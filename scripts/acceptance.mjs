@@ -384,6 +384,8 @@ const ITEMS = [
       { file: 'docs/assets/device-verification/browser-connect-page.jpeg', contains: [] },
       { file: 'harmony/entry/src/main/module.json5', contains: ['ohos.permission.INTERNET', 'EntryAbility'] },
       { file: 'docs/acceptance.md', contains: ['鸿蒙真机'] },
+      { file: 'scripts/sign-harmony.sh', contains: ['sign-profile', 'sign-app', 'verify-app', 'hdc', '9568257'] },
+      { file: 'docs/harmony-toolchain.md', contains: ['sign-harmony.sh', 'GetCertChains'] },
     ],
   },
 ];

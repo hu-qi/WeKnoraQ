@@ -25,6 +25,9 @@ harmony/entry/src/main/resources/rawfile/
 harmony/local.properties
 harmony/entry/.preview/
 
+# 签名中间产物（profile / 证书链 / 签名后的 HAP，含密钥材料路径）
+.harmony-sign/
+
 # test / coverage
 coverage/
 test-results/

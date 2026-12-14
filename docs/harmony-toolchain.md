@@ -68,7 +68,47 @@ scripts/build-harmony.sh
 | `property name must be valid`（`app.products[0].buildOption.arkOptions`） | 6.x 不接受 `arkOptions.runtimeOnly` | 删除该字段 |
 | `platform version '6.0.0' and API version '26' … do not match` | `compatibleSdkVersion` 必须与本机 `sdk-pkg.json` 的 `platformVersion` 对齐 | 改成 `"26.0.0(26)"` |
 
-### 完整流程（含 Tauri 原生库路线）
+### 真机安装（签名链路已固化，但被设备证书策略阻塞）
+
+```bash
+scripts/build-harmony.sh          # 未签名 HAP
+scripts/sign-harmony.sh           # 生成绑定设备 UDID 的 debug profile → 签 HAP → 自检 → 安装
+scripts/sign-harmony.sh --sign-only   # 只签名不安装
+```
+
+实际执行结果（2026-12-15，设备 `EMA-AL00U` / OpenHarmony-7.0.0.130 / API 26）：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 生成绑定 UDID 的 debug profile | ✅ `sign-profile success` |
+| 用 CA 签发叶子证书 + CA + root 组链签 HAP | ✅ `sign-app success`（6.0 MB） |
+| 本地自检 | ✅ `verify-app success`（签名块 v3、codesign、permission 全通过） |
+| `hdc install -r` | ❌ `code:9568257 fail to verify pkcs7 file` |
+
+设备 hilog 给出的根因：
+
+```
+E HapVerify: get cert chain for signInfo failed
+E HapVerify: GetCertChains from pkcs7 failed
+```
+
+即**商用手机会只信任 Huawei CA 签发的证书链**，OpenHarmony 社区测试根不被接受；
+试过 debug / release 两种 profile、2 段与 3 段证书链，结果一致；设备 shell 为普通
+`uid=2000(shell)`，无 root，无法绕过验签。
+
+**补齐方式**（需要华为开发者账号，本仓库不持有凭据）：
+
+1. DevEco 登录华为开发者账号 → Project Structure → Signing Configs → 勾选「自动生成签名」
+   （按设备 UDID 申请 Huawei debug 证书与 profile）；
+2. 把生成的 cert/profile/keystore 填进 `harmony/build-profile.json5` 的 `signingConfigs`，
+   或直接用 `scripts/sign-harmony.sh --hap <Huawei 签名后的 HAP>`；
+3. `hdc install -r` 即可安装。
+
+顺带修掉一个真实问题：`module.json5` 曾申请 `ohos.permission.GET_NETWORK_INFO`（system_basic 级），
+与 profile 的 `apl=normal` 冲突，设备日志报 `verify permission failed`；删掉后只剩
+`ohos.permission.INTERNET`（normal 级）。
+
+
 
 若要走「Tauri 原生（Rust）而非 Web 容器壳」的路线，需要 §二的移植仓库：
 
