@@ -31,10 +31,11 @@ WRAPPER_PID=$!
 # 给 WebView 初始化留出时间
 sleep 12
 
-# 注意：$WRAPPER_PID 是 xvfb-run，不是应用本身；杀掉它会连带终止本脚本（表现为 143）。
-# 因此这里按二进制路径找真正的应用进程。
-APP_PID="$(pgrep -f "target/debug/weknoraq$" | head -1 || true)"
-[ -z "$APP_PID" ] && APP_PID="$(pgrep -f "weknoraq$" | head -1 || true)"
+# 注意：不能用 `pgrep -f 'target/debug/weknoraq'`——脚本自身的命令行恰好也以该路径结尾，
+# 会匹配到自己，kill 之后脚本以 143 退出（首轮就是这么失败的）。
+# 这里用「可执行文件名」精确匹配：pidof / pgrep -x 都只认进程名。
+APP_PID="$(pidof weknoraq 2>/dev/null | awk '{print $1}' || true)"
+[ -z "$APP_PID" ] && APP_PID="$(pgrep -x weknoraq 2>/dev/null | head -1 || true)"
 
 if [ -z "$APP_PID" ]; then
   echo "FAIL: 进程未存活（启动即退出）"
@@ -57,9 +58,9 @@ head -40 "$LOG"
 echo '--- end ---'
 
 # 只终止应用本身；xvfb-run 会随应用退出而结束，交给 runner 清理 orphan。
-# 这里所有清理都忽略失败，且显式 exit 0，避免清理动作污染判定结果。
+# 清理同样用精确进程名（`pkill -f` 会匹配到本脚本的命令行而连带自杀）。
 kill -TERM "$APP_PID" 2>/dev/null || true
-pkill -f 'target/debug/weknoraq' 2>/dev/null || true
+pkill -x weknoraq 2>/dev/null || true
 
 echo "PASS: 桌面端启动成功（进程存活、无 panic）"
 exit 0
