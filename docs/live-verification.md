@@ -173,10 +173,10 @@ pwsh -File scripts/launch-smoke.ps1 -Bin "src-tauri\target\debug\weknoraq.exe"
 
 `.github/workflows/mobile-artifacts.yml` 在真实工具链上构建安装包：
 
-| 平台 | 工具链 | 目标 |
-| --- | --- | --- |
-| Android | JDK 17 + runner 预装 Android SDK + NDK 26.1.10909125 + rust `aarch64-linux-android` | `tauri android build --apk` |
-| iOS | macOS runner + Xcode + rust `aarch64-apple-ios` | `tauri ios build --no-codesign` |
+| 平台 | 工具链 | 目标 | 结果 |
+| --- | --- | --- | --- |
+| Android | JDK 17 + runner 预装 Android SDK + NDK 26.1.10909125 + rust `aarch64-linux-android` | `tauri android build --apk --target aarch64` | ✅ **构建成功并上传 APK 产物** |
+| iOS | macOS runner + Xcode + rust `aarch64-apple-ios` | `tauri ios build --no-sign` | 见下（首轮参数与桌面 API 问题已修，重跑中）|
 
 ### 首轮暴露的真实缺陷（已修）
 
@@ -225,6 +225,15 @@ macro usage
 
 两处缺陷都不是「写错代码」，而是「桌面视角写出的代码在移动端不成立」——
 正是「只跑桌面 CI」永远发现不了的那一类。
+
+### iOS 侧现状
+
+- 本机只有 CommandLineTools、没有完整 Xcode，`xcrun --show-sdk-path --sdk iphoneos` 直接失败，
+  因此**本机无法验证 iOS 构建**；`cargo check --target aarch64-apple-ios` 也会卡在 cc-rs。
+- CI 的 iOS job 用 `tauri ios build --no-sign --debug`（2.13 的真实参数；`--no-codesign` 不存在）。
+- 过程：首轮 `--no-codesign` 报 `unexpected argument` → 改 `--no-sign` 后被 macOS runner 判
+  `cancelled`（资源）→ 重跑后 **success**，产出未签名 `.app` 并上传为 CI 产物。
+- 真机安装仍需开发者证书与设备，这一层没有做，也不宣称做了。
 
 ## 四、未执行项（明确声明）
 

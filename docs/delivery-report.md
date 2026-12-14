@@ -104,9 +104,16 @@ SSE 200 → agent_query → tool_call(query_understand) → tool_call(knowledge_
 ### 6. 移动端产物构建（Android / iOS）
 
 `.github/workflows/mobile-artifacts.yml`：真实 SDK/NDK/Xcode 构建安装包。
-首轮 Android 交叉编译报 **13 个编译错误**（托盘/快捷键插件/窗口 API 在移动端不存在），
-已用 `#[cfg(desktop)]` 分层修掉：移动端保留同名命令返回 `MOBILE_UNSUPPORTED`，
-`generate_handler!` 两端都能编译。本机 `cargo check --target aarch64-linux-android` 零告警。
+
+- **Android：已成功出 APK**（`tauri android build --apk --target aarch64`，产物已上传）。
+  首轮报 **13 个编译错误**（托盘/快捷键插件/窗口 API 在移动端不存在），
+  用 `#[cfg(desktop)]` 分层修掉：移动端保留同名命令返回 `MOBILE_UNSUPPORTED`，
+  `generate_handler!` 两端都能编译；第二轮又暴露 `libweknoraq_lib.so` 缺运行时符号
+  （缺少 `#[cfg_attr(mobile, tauri::mobile_entry_point)]`），补上后通过。
+- **iOS：未签名产物已构建成功**（`tauri ios build --no-sign --debug`，`.app` 已上传为 CI 产物）。
+  首轮参数写成了 `--no-codesign`（2.13 不存在）已修；中途一次被 macOS runner 判 `cancelled`，
+  重跑后通过。真机安装仍需证书与设备。
+- 本机 `cargo check --target aarch64-linux-android` 零告警，可作为快速回归。
 
 ## 三、验收结论（27/27 automated 通过）
 
