@@ -169,6 +169,46 @@ pwsh -File scripts/launch-smoke.ps1 -Bin "src-tauri\target\debug\weknoraq.exe"
 判定口径：12 秒后进程仍存活 + 日志里没有 `panicked at` / `error while running`。
 只验「能起来」，不做交互验证——交互需要人，不在这里假装。
 
+## 三·之二、移动端产物构建（Android / iOS，CI 内真实执行）
+
+`.github/workflows/mobile-artifacts.yml` 在真实工具链上构建安装包：
+
+| 平台 | 工具链 | 目标 |
+| --- | --- | --- |
+| Android | JDK 17 + runner 预装 Android SDK + NDK 26.1.10909125 + rust `aarch64-linux-android` | `tauri android build --apk` |
+| iOS | macOS runner + Xcode + rust `aarch64-apple-ios` | `tauri ios build --no-codesign` |
+
+### 首轮暴露的真实缺陷（已修）
+
+Android 交叉编译直接报了 **13 个编译错误**——桌面专属能力从来没做过条件编译：
+
+| 错误 | 原因 |
+| --- | --- |
+| `unresolved import tauri::menu / tauri::tray` | 托盘只在桌面存在 |
+| `cannot find ShortcutState / Builder in tauri_plugin_global_shortcut` | 该插件不支持移动端 |
+| `no method minimize / maximize / unmaximize` on `WebviewWindow` | 移动端没有窗口管理 |
+| `no method decorations` on `WebviewWindowBuilder` | 同上（浮窗样式） |
+
+修法（不是删功能，而是按平台分层）：
+
+- `enhancements.rs`：托盘/快捷键/多窗口/浮窗/截图用 `#[cfg(desktop)]` 隔离，
+  移动端保留**同名命令**并返回 `MOBILE_UNSUPPORTED`，保证 `generate_handler!` 两端都能编译；
+- `lib.rs`：`global-shortcut` 插件注册、默认加速键、`Emitter` 导入收敛到 desktop 分支；
+- `commands.rs`：`window_state / window_minimize / window_toggle_maximize` 按平台分支，
+  移动端如实返回 `false` / 错误，而不是伪装成功。
+
+本机验证（不依赖 CI 反馈）：
+
+```bash
+rustup target add aarch64-linux-android
+cd src-tauri
+cargo check --all-targets                      # host，零告警
+cargo check --target aarch64-linux-android     # 移动端目标，零告警
+cargo test --lib                               # 6 passed
+```
+
+iOS 侧同样只受影响于桌面 API，条件编译修好后应可编译；签名与真机安装仍需证书与设备。
+
 ## 四、未执行项（明确声明）
 
 | 项 | 原因 |

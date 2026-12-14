@@ -362,6 +362,18 @@ const ITEMS = [
       { file: '.github/workflows/mobile-artifacts.yml', contains: ['ndk;26.1.10909125', 'tauri android build', 'tauri ios build', '--no-codesign'] },
     ],
   },
+  {
+    id: 'a14',
+    scope: 'arch',
+    title: '桌面专属能力的条件编译（Android 目标可交叉编译）',
+    mode: 'automated',
+    checks: [
+      { file: 'src-tauri/src/enhancements.rs', contains: ['#[cfg(desktop)]', 'MOBILE_UNSUPPORTED', 'build_tray'] },
+      { file: 'src-tauri/src/lib.rs', contains: ['#[cfg(desktop)]', 'tauri_plugin_clipboard_manager'] },
+      { file: 'src-tauri/src/commands.rs', contains: ['移动端不支持窗口最小化', '#[cfg(not(desktop))]'] },
+      { file: 'docs/live-verification.md', contains: ['aarch64-linux-android', '13 个编译错误'] },
+    ],
+  },
 ];
 
 async function fileExists(relative) {

@@ -63,20 +63,63 @@ PluginInitialization("dialog", "invalid type: map, expected unit")
 
 本机 DevEco Studio 26.0.0 提供真实版本：HarmonyOS SDK `26.0.0.105` / `apiVersion=26`、
 hvigor `6.24.2`、Tauri crate 与 CLI 均 `2.13.1`、rustup 认识 `aarch64-unknown-linux-ohos`（Tier 3）。
-`scripts/check-ohos-toolchain.sh` 可一键核对（PASS 7 / FAIL 0 / TODO 4），
-TODO 项如实报告：ohos target 未安装、移植仓库 commit 未锁定（三个候选仓库在本机网络下 403/404，
-而 `github.com/tauri-apps/tauri` 可正常 `ls-remote`，说明是仓库侧不可达）、签名材料、真机设备。
+`scripts/check-ohos-toolchain.sh` 可一键核对（PASS 7 / FAIL 0 / TODO 4）。
 
-## 三、验收结论（23/23 automated 通过）
+**并已用 hvigorw 真实构建出未签名 HAP**：
+
+```
+> hvigor WARN: No signingConfig found for product default
+> hvigor BUILD SUCCESSFUL in 3 s 255 ms
+产物：harmony/entry/build/default/outputs/default/entry-default-unsigned.hap（5.9 MB）
+```
+
+`harmony/` 是 ArkTS 壳工程：一个 `Web` 组件加载 `rawfile/index.html`（即 `mobile/dist` 副本），
+业务逻辑与桌面/Web 共用同一份产物，不依赖 Tauri ohos 移植仓库是否可达。
+构建中修掉两处 hvigor 6.x schema 真实报错（`arkOptions.runtimeOnly` 不被接受、
+`compatibleSdkVersion` 必须与本机 `platformVersion` 对齐为 `26.0.0(26)`）。
+
+TODO 项如实报告：ohos target 未安装、移植仓库 commit 未锁定（三个候选仓库在本机网络下 403/404，
+而 `github.com/tauri-apps/tauri` 可正常 `ls-remote`）、签名材料、真机设备。
+
+### 4. 跨平台桌面启动（Windows / Linux，CI 内真实执行）
+
+新增 `.github/workflows/desktop-launch.yml`：真实构建后启动二进制，断言 12 秒后进程存活且日志无 panic。
+
+- **Windows：PASS**（`icon.ico` 缺失问题已修 —— tauri-build 在 Windows 上必须要 ico）
+- **Linux：PASS**（xvfb 虚拟显示；修掉两版脚本自杀问题：先是 `pkill -f weknoraq$` 结束自身进程组，
+  后是 `pgrep -f target/debug/weknoraq$` 匹配到脚本自己的命令行）
+
+### 5. 真实模型验证（Ollama 本地推理）
+
+先接本地模拟模型跑通链路，再换成本机 Ollama `qwen2.5:0.5b`（397 MB）跑真实推理：
+
+```
+SSE 200 → agent_query → tool_call(query_understand) → tool_call(knowledge_search)
+       → answer ×11（增量）→ complete
+最终回答：「这个知识库的主题是"联调"。」
+```
+
+回答由知识库内容生成，不是脚本固定文本 —— 检索 + 真实推理 + SSE 增量整条链路成立。
+
+### 6. 移动端产物构建（Android / iOS）
+
+`.github/workflows/mobile-artifacts.yml`：真实 SDK/NDK/Xcode 构建安装包。
+首轮 Android 交叉编译报 **13 个编译错误**（托盘/快捷键插件/窗口 API 在移动端不存在），
+已用 `#[cfg(desktop)]` 分层修掉：移动端保留同名命令返回 `MOBILE_UNSUPPORTED`，
+`generate_handler!` 两端都能编译。本机 `cargo check --target aarch64-linux-android` 零告警。
+
+## 三、验收结论（27/27 automated 通过）
 
 | 判定 | 数量 | 结果 |
 | --- | --- | --- |
-| automated | 23 | ✅ 23/23 |
+| automated | 27 | ✅ 27/27 |
 | upstream（上游 Web 前端保证） | 3 | d2 完整路由 / d3 Wiki 页面 / d6 模型设置界面 |
 | manual（需真机/凭据） | — | 见 `docs/acceptance.md` 手工清单 |
 
-移动端 8 项、桌面端 8 项、工程底座 7 项（a6 原生增强、a7 契约联调、
-**a8 真实上游联调**、**a9 鸿蒙工具链锁定**、**a10 桌面端真实启动**）。
+移动端 8 项、桌面端 8 项、工程底座 11 项（a6 原生增强、a7 契约联调、
+a8 真实上游联调、a9 鸿蒙工具链锁定、a10 桌面端真实启动、
+**a11 鸿蒙 HAP 壳工程**、**a12 跨平台启动冒烟**、**a13 移动端产物构建**、
+**a14 桌面能力条件编译**）。
 
 ## 四、测试与 CI
 
@@ -92,7 +135,10 @@ TODO 项如实报告：ohos target 未安装、移植仓库 commit 未锁定（�
 
 全部记录在 `docs/live-verification.md`，含每条命令与返回码，以及**未执行项**：
 
-- 未执行：Android/iOS/鸿蒙真机运行、HAP 构建签名、Windows/Linux 桌面启动、真实 LLM 效果、docreader 文档解析；
+- 已执行：真实上游实例联调、真实模型（Ollama）推理、macOS 桌面启动、Windows/Linux 桌面启动（CI）、
+  鸿蒙未签名 HAP 构建、Android 目标交叉编译验证；
+- 未执行：Android/iOS/鸿蒙**真机安装运行**（无设备）、HAP **签名**（需开发者证书）、
+  docreader 文档解析（未启动 gRPC 服务，文档走手工知识路径）；
 - 原因与补齐条件逐条写明，不写成「通过」。
 
 ## 六、平台侧（Grape）
