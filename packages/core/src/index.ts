@@ -120,18 +120,106 @@ export class KnowledgeService {
     return payload?.id ? { ok: true, documentId: payload.id } : { ok: true };
   }
 
+  /** 上传文件：既接受浏览器 File/Blob，也接受原生层读回的字节。 */
   async uploadDocument(
     kbId: string,
-    file: { name: string; blob: Blob },
+    file: { name: string; blob: Blob } | UploadFilePayload,
   ): Promise<{ ok: boolean; documentId?: string }> {
     const form = new FormData();
-    form.append('file', file.blob, file.name);
+    if ('blob' in file) {
+      form.append('file', file.blob, file.name);
+    } else {
+      const view = new Uint8Array(file.bytes);
+      const blob = new Blob([view as BlobPart], {
+        type: file.mimeType ?? 'application/octet-stream',
+      });
+      form.append('file', blob, file.name);
+    }
     const payload = await this.client.request<{ id?: string } | undefined>(ENDPOINTS.documents(kbId), {
       method: 'POST',
       body: form,
     });
     return payload?.id ? { ok: true, documentId: payload.id } : { ok: true };
   }
+}
+
+export interface UploadFilePayload {
+  readonly name: string;
+  readonly bytes: Uint8Array;
+  readonly mimeType?: string;
+}
+
+export interface UploadOutcome {
+  readonly uploaded: readonly string[];
+  readonly skipped: readonly string[];
+  readonly failed: readonly { readonly name: string; readonly error: string }[];
+}
+
+/**
+ * 选文件 → 读字节 → 上传的完整链路。
+ *
+ * 三个平台的差异在这里收敛：Web 的 selectFiles 已带字节；
+ * Tauri / 鸿蒙 / Wails 只给 URI，必须再走一次 `readFile`。
+ */
+export async function uploadPickedFiles(options: {
+  readonly platform: PlatformAdapter;
+  readonly service: KnowledgeService;
+  readonly knowledgeBaseId: string;
+  readonly pick?: { multiple?: boolean; accept?: string[] };
+}): Promise<UploadOutcome> {
+  const { platform, service, knowledgeBaseId } = options;
+  const picked = await platform.selectFiles(options.pick ?? { multiple: false });
+
+  const uploaded: string[] = [];
+  const skipped: string[] = [];
+  const failed: { name: string; error: string }[] = [];
+
+  for (const file of picked) {
+    try {
+      let payload: UploadFilePayload | null = null;
+      if (file.bytes && file.bytes.byteLength > 0) {
+        payload = { name: file.name, bytes: file.bytes, mimeType: file.mimeType };
+      } else if (file.uri && platform.supports('file-read')) {
+        const read = await platform.readFile(file.uri);
+        payload = {
+          name: read.name || file.name,
+          bytes: read.bytes as Uint8Array,
+          mimeType: read.mimeType,
+        };
+      }
+
+      if (!payload || !payload.bytes) {
+        skipped.push(file.name);
+        continue;
+      }
+
+      await service.uploadDocument(knowledgeBaseId, payload);
+      uploaded.push(payload.name);
+    } catch (cause) {
+      failed.push({
+        name: file.name,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }
+
+  return { uploaded, skipped, failed };
+}
+
+/**
+ * 会话快照：跨进程重启后恢复历史。
+ * 只保存可安全落盘的内容（消息、引用、sessionId），不保存凭据。
+ */
+export interface ConversationSnapshot {
+  readonly version: 1;
+  readonly sessionId: string | null;
+  readonly messages: readonly ChatMessage[];
+  readonly savedAt: number;
+}
+
+export interface SnapshotStorage {
+  read(): Promise<unknown>;
+  write(value: unknown): Promise<void>;
 }
 
 export interface ConversationOptions {
@@ -324,4 +412,98 @@ export class Conversation {
     }
     return null;
   }
+
+  /** 导出可落盘快照。 */
+  snapshot(): ConversationSnapshot {
+    return {
+      version: 1,
+      sessionId: this.sessionId,
+      messages: this.messages,
+      savedAt: this.now(),
+    };
+  }
+
+  /**
+   * 从快照恢复。
+   *
+   * 未完成的流式消息（pending / streaming）一律降级为 error：
+   * 进程已被杀，继续显示“生成中”会让用户永远等不到结果。
+   */
+  restore(snapshot: unknown): void {
+    const parsed = parseSnapshot(snapshot);
+    if (!parsed) return;
+
+    this.messages = parsed.messages.map((message) =>
+      message.status === 'pending' || message.status === 'streaming'
+        ? { ...message, status: 'error' as const, error: message.error ?? '上次会话已中断' }
+        : message,
+    );
+    this.sessionId = parsed.sessionId;
+    this.lastState = 'idle';
+  }
+}
+
+/**
+ * 会话缓存：把快照写进平台提供的键值存储（scope='conversation'）。
+ * 与实例数据共用 storage 端口但不同 scope，互不覆盖。
+ */
+export class ConversationCache {
+  private readonly storage: SnapshotStorage;
+
+  constructor(storage: SnapshotStorage) {
+    this.storage = storage;
+  }
+
+  async save(snapshot: ConversationSnapshot): Promise<void> {
+    await this.storage.write(snapshot);
+  }
+
+  async load(): Promise<ConversationSnapshot | null> {
+    return parseSnapshot(await this.storage.read());
+  }
+
+  async clear(): Promise<void> {
+    await this.storage.write(null);
+  }
+}
+
+const MESSAGE_ROLES = new Set(['user', 'assistant']);
+const MESSAGE_STATUSES = new Set(['pending', 'streaming', 'done', 'error']);
+
+function parseSnapshot(raw: unknown): ConversationSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<ConversationSnapshot>;
+  if (candidate.version !== 1) return null;
+
+  const messages = Array.isArray(candidate.messages)
+    ? candidate.messages.filter(isChatMessage).map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: typeof message.content === 'string' ? message.content : '',
+        references: Array.isArray(message.references) ? message.references : [],
+        status: message.status,
+        ...(message.error ? { error: message.error } : {}),
+        createdAt: typeof message.createdAt === 'number' ? message.createdAt : Date.now(),
+      }))
+    : [];
+
+  return {
+    version: 1,
+    sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId : null,
+    messages,
+    savedAt: typeof candidate.savedAt === 'number' ? candidate.savedAt : Date.now(),
+  };
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  if (!value || typeof value !== 'object') return false;
+  const message = value as Partial<ChatMessage>;
+  return (
+    typeof message.id === 'string' &&
+    typeof message.role === 'string' &&
+    MESSAGE_ROLES.has(message.role) &&
+    typeof message.content === 'string' &&
+    typeof message.status === 'string' &&
+    MESSAGE_STATUSES.has(message.status)
+  );
 }

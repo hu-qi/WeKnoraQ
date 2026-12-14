@@ -10,6 +10,7 @@
  */
 
 import type { InstanceStorage, SecretsVault } from '@weknoraq/api-client';
+import { assertFileSize, bytesToBase64, toBytes, toPickedFile } from './files';
 import {
   MOBILE_CAPABILITIES,
   type NotificationPayload,
@@ -117,8 +118,16 @@ export class HarmonyAdapter implements PlatformAdapter {
       }));
   }
 
+  /** 鸿蒙只能传文本，原生侧返回 base64。 */
+  async readFile(uri: string): Promise<PickedFile> {
+    const result = await this.call('file.read', { uri });
+    const bytes = toBytes(result);
+    assertFileSize(bytes);
+    return toPickedFile(uri, bytes);
+  }
+
   async saveFile(name: string, data: Blob | Uint8Array): Promise<string | null> {
-    const base64 = toBase64(data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data);
+    const base64 = bytesToBase64(data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data);
     const result = await this.call('file.save', { name, base64 });
     return typeof result === 'string' ? result : null;
   }
@@ -178,10 +187,10 @@ export class HarmonyAdapter implements PlatformAdapter {
     if (this.deviceType === 'pc') await this.call('window.close');
   }
 
-  createInstanceStorage(): InstanceStorage {
+  createStorage(scope: string): InstanceStorage {
     return {
       read: async () => {
-        const raw = await this.call('store.get', { key: 'instances' });
+        const raw = await this.call('store.get', { key: scope });
         if (typeof raw !== 'string' || !raw) return null;
         try {
           return JSON.parse(raw);
@@ -190,9 +199,13 @@ export class HarmonyAdapter implements PlatformAdapter {
         }
       },
       write: async (value: unknown) => {
-        await this.call('store.set', { key: 'instances', value: JSON.stringify(value) });
+        await this.call('store.set', { key: scope, value: JSON.stringify(value) });
       },
     };
+  }
+
+  createInstanceStorage(): InstanceStorage {
+    return this.createStorage('instances');
   }
 
   createSecretsVault(): SecretsVault {
@@ -216,11 +229,3 @@ export class HarmonyAdapter implements PlatformAdapter {
   }
 }
 
-function toBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(bytes).toString('base64');
-  }
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}

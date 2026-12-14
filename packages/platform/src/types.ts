@@ -36,6 +36,18 @@ export interface WindowState {
   readonly isFullscreen: boolean;
 }
 
+export interface ShortcutEvent {
+  readonly accelerator: string;
+}
+
+export interface FolderChangeEvent {
+  readonly kind: string;
+  readonly paths: readonly string[];
+}
+
+/** 取消订阅。 */
+export type Unsubscribe = () => void | Promise<void>;
+
 /**
  * 平台适配端口。所有方法都必须可被 Web 实现降级，
  * 保证同一份业务代码在浏览器里也能跑（便于 Vitest 与 Web 端调试）。
@@ -50,6 +62,12 @@ export interface PlatformAdapter {
   getVersion(): Promise<string>;
 
   selectFiles(options?: { multiple?: boolean; accept?: string[] }): Promise<readonly PickedFile[]>;
+  /**
+   * 按 URI 读取文件字节。
+   * 移动端/桌面端的文件选择器只给路径，上传前必须把字节读进来；
+   * Web 端由 selectFiles 直接返回 bytes，此方法降级为不支持。
+   */
+  readFile(uri: string): Promise<PickedFile>;
   saveFile(name: string, data: Blob | Uint8Array): Promise<string | null>;
   openExternal(url: string): Promise<void>;
 
@@ -66,13 +84,30 @@ export interface PlatformAdapter {
   toggleMaximize(): Promise<void>;
   close(): Promise<void>;
 
+  /**
+   * 事件型增强能力（桌面端）。以可选方法声明：
+   * Web / 鸿蒙手机没有这些能力，调用方用 `supports()` 或可选链降级。
+   */
+  registerGlobalShortcut?(accelerator: string): Promise<boolean>;
+  unregisterGlobalShortcut?(accelerator: string): Promise<boolean>;
+  onShortcut?(handler: (event: ShortcutEvent) => void): Promise<Unsubscribe>;
+  /** id 由调用方提供，用于多目录并存与精确停止。 */
+  watchFolder?(
+    id: string,
+    path: string,
+    handler: (event: FolderChangeEvent) => void,
+  ): Promise<Unsubscribe>;
+
   /** 用于注入 api-client 的持久化与凭据端口。 */
   createInstanceStorage(): InstanceStorage;
+  /** 具名键值存储：实例列表、会话缓存等非敏感数据各占一个 scope。 */
+  createStorage(scope: string): InstanceStorage;
   createSecretsVault(): SecretsVault;
 }
 
 export type PlatformCapability =
   | 'file-select'
+  | 'file-read'
   | 'file-save'
   | 'secure-storage'
   | 'notification'
@@ -86,6 +121,7 @@ export type PlatformCapability =
 
 export const ALL_CAPABILITIES: readonly PlatformCapability[] = [
   'file-select',
+  'file-read',
   'file-save',
   'secure-storage',
   'notification',
@@ -101,6 +137,7 @@ export const ALL_CAPABILITIES: readonly PlatformCapability[] = [
 /** 桌面端能力集合：桌面端的目标是“Web 全功能 + 原生增强”。 */
 export const DESKTOP_CAPABILITIES: readonly PlatformCapability[] = [
   'file-select',
+  'file-read',
   'file-save',
   'secure-storage',
   'notification',
@@ -115,6 +152,7 @@ export const DESKTOP_CAPABILITIES: readonly PlatformCapability[] = [
 /** 移动端能力集合：轻量、高频，先满足知识消费与采集。 */
 export const MOBILE_CAPABILITIES: readonly PlatformCapability[] = [
   'file-select',
+  'file-read',
   'file-save',
   'secure-storage',
   'notification',

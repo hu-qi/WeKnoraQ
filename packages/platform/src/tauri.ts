@@ -8,6 +8,7 @@
  */
 
 import type { InstanceStorage, SecretsVault } from '@weknoraq/api-client';
+import { assertFileSize, guessMime, toBytes, toPickedFile } from './files';
 import {
   DESKTOP_CAPABILITIES,
   type NotificationPayload,
@@ -23,8 +24,14 @@ export interface InvokeFn {
   (command: string, args?: Record<string, unknown>): Promise<unknown>;
 }
 
+/** 事件订阅端口：Tauri v2 为 `@tauri-apps/api` 的 event.listen。 */
+export interface ListenFn {
+  (event: string, handler: (payload: unknown) => void): Promise<() => void | Promise<void>>;
+}
+
 export interface TauriAdapterOptions {
   readonly invoke: InvokeFn;
+  readonly listen?: ListenFn;
   /** harmony 复用同一套命令，仅平台标签不同。 */
   readonly kind?: Extract<PlatformKind, 'tauri' | 'harmony'>;
   readonly version?: string;
@@ -36,6 +43,7 @@ export interface TauriAdapterOptions {
 export class TauriAdapter implements PlatformAdapter {
   readonly kind: PlatformKind;
   private readonly invoke: InvokeFn;
+  private readonly listen: ListenFn | undefined;
   private readonly version: string;
   private readonly platform: string;
   private readonly arch: string;
@@ -43,6 +51,7 @@ export class TauriAdapter implements PlatformAdapter {
 
   constructor(options: TauriAdapterOptions) {
     this.invoke = options.invoke;
+    this.listen = options.listen;
     this.kind = options.kind ?? 'tauri';
     this.version = options.version ?? '0.0.0';
     this.platform = options.platform ?? this.kind;
@@ -86,6 +95,17 @@ export class TauriAdapter implements PlatformAdapter {
         mimeType: guessMime(path),
         uri: path,
       }));
+  }
+
+  /**
+   * 读取用户选中的文件字节。
+   * Tauri 的对话框只返回路径，上传前必须再走一次 `read_file`。
+   */
+  async readFile(uri: string): Promise<PickedFile> {
+    const raw = await this.invoke('read_file', { path: uri });
+    const bytes = toBytes(raw);
+    assertFileSize(bytes);
+    return toPickedFile(uri, bytes);
   }
 
   async saveFile(name: string, data: Blob | Uint8Array): Promise<string | null> {
@@ -154,10 +174,54 @@ export class TauriAdapter implements PlatformAdapter {
     await this.invoke('window_close');
   }
 
-  createInstanceStorage(): InstanceStorage {
+  async registerGlobalShortcut(accelerator: string): Promise<boolean> {
+    const result = await this.invoke('register_shortcut', { accelerator });
+    return result === true;
+  }
+
+  async unregisterGlobalShortcut(accelerator: string): Promise<boolean> {
+    const result = await this.invoke('unregister_shortcut', { accelerator });
+    return result === true;
+  }
+
+  async onShortcut(handler: (event: { accelerator: string }) => void): Promise<() => Promise<void>> {
+    if (!this.listen) return async () => {};
+    const off = await this.listen('weknoraq://shortcut', (payload) => {
+      handler({ accelerator: typeof payload === 'string' ? payload : '' });
+    });
+    return async () => {
+      await off();
+    };
+  }
+
+  async watchFolder(
+    id: string,
+    path: string,
+    handler: (event: { kind: string; paths: readonly string[] }) => void,
+  ): Promise<() => Promise<void>> {
+    await this.invoke('watch_folder_start', { id, path });
+    const off = this.listen
+      ? await this.listen('weknoraq://folder-changed', (payload) => {
+          const record = (payload ?? {}) as { kind?: unknown; paths?: unknown };
+          handler({
+            kind: typeof record.kind === 'string' ? record.kind : 'unknown',
+            paths: Array.isArray(record.paths)
+              ? record.paths.filter((item): item is string => typeof item === 'string')
+              : [],
+          });
+        })
+      : async () => {};
+
+    return async () => {
+      await off();
+      await this.invoke('watch_folder_stop', { id });
+    };
+  }
+
+  createStorage(scope: string): InstanceStorage {
     return {
       read: async () => {
-        const raw = await this.invoke('store_get', { key: 'instances' });
+        const raw = await this.invoke('store_get', { key: scope });
         if (typeof raw !== 'string' || !raw) return null;
         try {
           return JSON.parse(raw);
@@ -166,9 +230,13 @@ export class TauriAdapter implements PlatformAdapter {
         }
       },
       write: async (value: unknown) => {
-        await this.invoke('store_set', { key: 'instances', value: JSON.stringify(value) });
+        await this.invoke('store_set', { key: scope, value: JSON.stringify(value) });
       },
     };
+  }
+
+  createInstanceStorage(): InstanceStorage {
+    return this.createStorage('instances');
   }
 
   createSecretsVault(): SecretsVault {
@@ -180,21 +248,3 @@ export class TauriAdapter implements PlatformAdapter {
   }
 }
 
-function guessMime(path: string): string {
-  const ext = path.split('.').pop()?.toLowerCase() ?? '';
-  switch (ext) {
-    case 'pdf':
-      return 'application/pdf';
-    case 'md':
-      return 'text/markdown';
-    case 'png':
-      return 'image/png';
-    case 'jpg':
-    case 'jpeg':
-      return 'image/jpeg';
-    case 'docx':
-      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    default:
-      return 'application/octet-stream';
-  }
-}

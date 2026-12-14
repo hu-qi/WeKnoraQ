@@ -103,9 +103,10 @@ const ITEMS = [
     title: '历史会话与异常恢复',
     mode: 'automated',
     checks: [
-      { file: 'packages/core/src/index.ts', contains: ['lastRetryableQuery', 'reset()'] },
-      { file: 'mobile/src/stores/chat.ts', contains: ['function retry', 'abort'] },
-      { file: 'tests/core.test.ts', contains: ['lastRetryableQuery'] },
+      { file: 'packages/core/src/index.ts', contains: ['lastRetryableQuery', 'reset()', 'ConversationCache', 'snapshot()', 'restore('] },
+      { file: 'mobile/src/stores/chat.ts', contains: ['function retry', 'abort', 'hydrate', 'schedulePersist'] },
+      { file: 'mobile/src/views/ChatView.vue', contains: ['chat.hydrate'] },
+      { file: 'tests/core.test.ts', contains: ['lastRetryableQuery', '未完成的流式消息在恢复后降级为 error'] },
     ],
   },
 
@@ -161,10 +162,13 @@ const ITEMS = [
     title: '文件上传、下载及预览',
     mode: 'automated',
     checks: [
-      { file: 'packages/platform/src/types.ts', contains: ['selectFiles', 'saveFile', 'file-save'] },
-      { file: 'packages/platform/src/tauri.ts', contains: ['plugin:dialog|open', 'save_file'] },
-      { file: 'src-tauri/src/commands.rs', contains: ['pub fn save_file', 'sanitize_file_name'] },
-      { file: 'tests/platform.test.ts', contains: ['导出文件返回落盘路径'] },
+      { file: 'packages/platform/src/types.ts', contains: ['selectFiles', 'readFile', 'saveFile', 'file-read'] },
+      { file: 'packages/platform/src/tauri.ts', contains: ['plugin:dialog|open', 'save_file', 'read_file'] },
+      { file: 'src-tauri/src/commands.rs', contains: ['pub fn save_file', 'pub fn read_file', 'sanitize_file_name'] },
+      { file: 'packages/core/src/index.ts', contains: ['uploadPickedFiles', 'uploadDocument'] },
+      { file: 'mobile/src/views/KnowledgeView.vue', contains: ['uploadPickedFiles'] },
+      { file: 'tests/platform.test.ts', contains: ['readFile 通过 read_file 命令读回字节'] },
+      { file: 'tests/core.test.ts', contains: ['原生平台只给 URI 时先读字节再上传'] },
     ],
   },
   {
@@ -253,6 +257,20 @@ const ITEMS = [
     checks: [
       { file: 'AGENTS.md', contains: ['Upstream', 'frontend/'] },
       { file: 'docs/upstream-compat.md', contains: ['核对', 'endpoints'] },
+    ],
+  },
+  {
+    id: 'a6',
+    scope: 'arch',
+    title: '桌面端 P1 原生增强（托盘 / 全局快捷键 / 文件夹监听）',
+    mode: 'automated',
+    checks: [
+      { file: 'src-tauri/src/enhancements.rs', contains: ['build_tray', 'register_shortcut', 'watch_folder_start', 'FOLDER_EVENT'] },
+      { file: 'src-tauri/src/lib.rs', contains: ['build_tray', 'WatchRegistry', 'tauri_plugin_global_shortcut'] },
+      { file: 'src-tauri/Cargo.toml', contains: ['tray-icon', 'notify', 'global-shortcut'] },
+      { file: 'src-tauri/capabilities/default.json', contains: ['global-shortcut:allow-register'] },
+      { file: 'packages/platform/src/tauri.ts', contains: ['onShortcut', 'watchFolder', 'read_file'] },
+      { file: 'tests/platform.test.ts', contains: ['文件夹监听：启动后回传变化'] },
     ],
   },
 ];

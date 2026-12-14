@@ -6,6 +6,7 @@
  */
 
 import type { InstanceStorage, SecretsVault } from '@weknoraq/api-client';
+import { guessMime } from './files';
 import {
   type NotificationPayload,
   type PickedFile,
@@ -38,7 +39,6 @@ export class WebAdapter implements PlatformAdapter {
   supports(capability: PlatformCapability): boolean {
     return CAPABILITIES.includes(capability);
   }
-
   getPlatform(): string {
     return detectBrowserPlatform();
   }
@@ -58,16 +58,26 @@ export class WebAdapter implements PlatformAdapter {
       input.type = 'file';
       input.multiple = options.multiple ?? false;
       if (options.accept?.length) input.accept = options.accept.join(',');
-      input.onchange = () => {
-        const files = [...(input.files ?? [])].map((file) => ({
-          name: file.name,
-          size: file.size,
-          mimeType: file.type,
-        }));
-        resolve(files);
+      input.onchange = async () => {
+        // 浏览器已经拿到 File 句柄，这里直接读出字节，
+        // 让上层不需要区分「有没有本地路径」。
+        const picked = await Promise.all(
+          [...(input.files ?? [])].map(async (file) => ({
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || guessMime(file.name),
+            bytes: new Uint8Array(await file.arrayBuffer()),
+          })),
+        );
+        resolve(picked);
       };
       input.click();
     });
+  }
+
+  /** 浏览器无法按任意路径读取文件：字节已在 selectFiles 阶段取得。 */
+  async readFile(uri: string): Promise<PickedFile> {
+    throw new Error(`Web 平台不支持按路径读取文件（${uri}），请使用 selectFiles 返回的字节`);
   }
 
   async saveFile(name: string, data: Blob | Uint8Array): Promise<string | null> {
@@ -134,8 +144,8 @@ export class WebAdapter implements PlatformAdapter {
 
   async close(): Promise<void> {}
 
-  createInstanceStorage(): InstanceStorage {
-    const key = `${this.namespace}.instances`;
+  createStorage(scope: string): InstanceStorage {
+    const key = `${this.namespace}.${scope}`;
     return {
       read: async () => {
         const raw = this.storage?.getItem(key);
@@ -150,6 +160,10 @@ export class WebAdapter implements PlatformAdapter {
         this.storage?.setItem(key, JSON.stringify(value));
       },
     };
+  }
+
+  createInstanceStorage(): InstanceStorage {
+    return this.createStorage('instances');
   }
 
   createSecretsVault(): SecretsVault {

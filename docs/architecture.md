@@ -78,12 +78,16 @@ interface PlatformAdapter {
 | 能力 | Web | Wails | Tauri | Harmony 手机 | Harmony PC |
 | --- | --- | --- | --- | --- | --- |
 | file-select | ✅ | ✅ | ✅ | ✅ | ✅ |
+| file-read | ❌（selectFiles 直读字节） | ✅ | ✅ | ✅ | ✅ |
 | file-save | ✅ | ✅ | ✅ | ✅ | ✅ |
 | secure-storage | ❌（降级 localStorage） | ✅ | ✅ | ✅ | ✅ |
 | notification | 权限内 | ✅ | ✅ | ✅ | ✅ |
 | share | Web Share API | 部分 | ❌（前端降级复制） | ✅ | ❌ |
 | window-control | ❌ | ✅ | ✅ | ❌ | ✅ |
-| tray / global-shortcut / folder-watch / screenshot | ❌ | — | 规划中（P1/P2） | ❌ | ❌ |
+| tray | ❌ | — | ✅ | ❌ | ✅ |
+| global-shortcut | ❌ | — | ✅ | ❌ | ✅ |
+| folder-watch | ❌ | — | ✅（notify） | ❌ | ✅ |
+| clipboard-watch / screenshot | ❌ | — | 规划中（P1/P2） | ❌ | ❌ |
 
 `assertMobileBaseline()` 用这张表反过来校验「移动端功能基线是否可达成」——
 它会让 WebAdapter 明确失败（缺 secure-storage），从而暴露降级陷阱。

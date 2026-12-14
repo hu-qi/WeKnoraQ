@@ -6,6 +6,7 @@
  */
 
 import type { InstanceStorage, SecretsVault } from '@weknoraq/api-client';
+import { assertFileSize, toBytes, toPickedFile } from './files';
 import {
   DESKTOP_CAPABILITIES,
   type NotificationPayload,
@@ -68,6 +69,14 @@ export class WailsAdapter implements PlatformAdapter {
       }));
   }
 
+  /** 官方桌面端通过 Go 绑定读取文件内容（ReadFile 返回 []byte）。 */
+  async readFile(uri: string): Promise<PickedFile> {
+    const raw = await this.bridge.call('ReadFile', uri);
+    const bytes = toBytes(raw);
+    assertFileSize(bytes);
+    return toPickedFile(uri, bytes);
+  }
+
   async saveFile(name: string, data: Blob | Uint8Array): Promise<string | null> {
     const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
     const target = await this.bridge.call('SaveFile', name, [...bytes]);
@@ -124,10 +133,10 @@ export class WailsAdapter implements PlatformAdapter {
     await this.bridge.call('WindowClose');
   }
 
-  createInstanceStorage(): InstanceStorage {
+  createStorage(scope: string): InstanceStorage {
     return {
       read: async () => {
-        const raw = await this.bridge.call('StoreGet', 'instances');
+        const raw = await this.bridge.call('StoreGet', scope);
         if (typeof raw !== 'string' || !raw) return null;
         try {
           return JSON.parse(raw);
@@ -136,9 +145,13 @@ export class WailsAdapter implements PlatformAdapter {
         }
       },
       write: async (value: unknown) => {
-        await this.bridge.call('StoreSet', 'instances', JSON.stringify(value));
+        await this.bridge.call('StoreSet', scope, JSON.stringify(value));
       },
     };
+  }
+
+  createInstanceStorage(): InstanceStorage {
+    return this.createStorage('instances');
   }
 
   createSecretsVault(): SecretsVault {

@@ -46,6 +46,8 @@ describe('TauriAdapter', () => {
       if (command === 'secure_get') return 'token-value';
       if (command === 'window_state') return { isMaximized: true, isFullscreen: false };
       if (command === 'plugin:dialog|open') return ['/tmp/report.pdf'];
+      if (command === 'read_file') return [1, 2, 3];
+      if (command === 'read_file_large') return new Array(64).fill(7);
       if (command === 'save_file') return '/tmp/out.bin';
       if (command === 'share') return false;
       return null;
@@ -95,6 +97,94 @@ describe('TauriAdapter', () => {
   it('平台不支持的分享返回 false 由前端降级', async () => {
     const { adapter } = buildAdapter();
     expect(await adapter.share({ text: 'hi' })).toBe(false);
+  });
+
+  it('readFile 通过 read_file 命令读回字节并补齐元信息', async () => {
+    const { adapter, calls } = buildAdapter();
+    const file = await adapter.readFile('/tmp/report.pdf');
+    expect(calls.at(-1)).toMatchObject({ command: 'read_file', args: { path: '/tmp/report.pdf' } });
+    expect(file.name).toBe('report.pdf');
+    expect(file.mimeType).toBe('application/pdf');
+    expect(file.size).toBe(3);
+    expect([...(file.bytes as Uint8Array)]).toEqual([1, 2, 3]);
+  });
+
+  it('readFile 拒绝超过内联上限的文件', async () => {
+    const adapter = new TauriAdapter({
+      invoke: async () => {
+        throw new Error('文件超过 32 MB 内联上限，请改用临时 URI 分块上传');
+      },
+    });
+    await expect(adapter.readFile('/tmp/huge.zip')).rejects.toThrow(/内联上限/);
+  });
+
+  it('全局快捷键：注册、事件回传、注销', async () => {
+    const calls: string[] = [];
+    const listeners: { event: string; handler: (payload: unknown) => void }[] = [];
+    const adapter = new TauriAdapter({
+      invoke: async (command: string) => {
+        calls.push(command);
+        return true;
+      },
+      listen: async (event, handler) => {
+        listeners.push({ event, handler });
+        return () => {};
+      },
+    });
+
+    expect(await adapter.registerGlobalShortcut('CommandOrControl+Shift+K')).toBe(true);
+    expect(calls).toContain('register_shortcut');
+
+    const received: string[] = [];
+    await adapter.onShortcut?.((event) => received.push(event.accelerator));
+    expect(listeners[0]?.event).toBe('weknoraq://shortcut');
+    listeners[0]?.handler('CommandOrControl+Shift+K');
+    expect(received).toEqual(['CommandOrControl+Shift+K']);
+
+    expect(await adapter.unregisterGlobalShortcut('CommandOrControl+Shift+K')).toBe(true);
+    expect(calls).toContain('unregister_shortcut');
+  });
+
+  it('文件夹监听：启动后回传变化，取消订阅会停止监听', async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const listeners: { event: string; handler: (payload: unknown) => void }[] = [];
+    let unsubscribed = false;
+    const adapter = new TauriAdapter({
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        return null;
+      },
+      listen: async (event, handler) => {
+        listeners.push({ event, handler });
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    });
+
+    const events: { kind: string; paths: readonly string[] }[] = [];
+    const stop = await adapter.watchFolder?.('kb1', '/tmp/vault', (event) => events.push(event));
+
+    expect(calls[0]).toMatchObject({
+      command: 'watch_folder_start',
+      args: { id: 'kb1', path: '/tmp/vault' },
+    });
+    expect(listeners[0]?.event).toBe('weknoraq://folder-changed');
+
+    listeners[0]?.handler({ kind: 'Modify', paths: ['/tmp/vault/a.md'] });
+    expect(events).toEqual([{ kind: 'Modify', paths: ['/tmp/vault/a.md'] }]);
+
+    await stop?.();
+    expect(unsubscribed).toBe(true);
+    expect(calls.at(-1)).toMatchObject({ command: 'watch_folder_stop', args: { id: 'kb1' } });
+  });
+
+  it('没有 listen 端口时事件能力安全降级', async () => {
+    const adapter = new TauriAdapter({ invoke: async () => true });
+    const off = await adapter.onShortcut?.(() => {});
+    await off?.();
+    const stop = await adapter.watchFolder?.('id', '/tmp', () => {});
+    await stop?.();
   });
 });
 

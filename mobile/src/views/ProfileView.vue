@@ -18,6 +18,7 @@ const { t, locale, setLocale } = useI18n();
 const theme = ref<'light' | 'dark' | 'system'>('system');
 const platformLabel = platform.getPlatform();
 const version = ref('0.1.0');
+const error = ref<string | null>(null);
 
 const locales: readonly { value: Locale; label: string }[] = [
   { value: 'zh-CN', label: '简体中文' },
@@ -45,6 +46,66 @@ async function remove(id: string): Promise<void> {
 
 function clearChat(): void {
   chat.reset();
+}
+
+/* ── 桌面增强（P1）：全局快捷键与文件夹监听 ─────────────────────────
+ * 这两项只在桌面容器（Tauri 桌面 / 鸿蒙 PC）可用；手机端因能力矩阵不含
+ * 对应 capability 而不显示，符合「移动端轻量、桌面端完整」的定位。 */
+const shortcutAccelerator = 'CommandOrControl+Shift+K';
+const shortcutRegistered = ref(false);
+const watchPath = ref('');
+const watching = ref(false);
+const recentChanges = ref<readonly string[]>([]);
+let stopWatching: (() => void | Promise<void>) | null = null;
+
+const canShortcut = computed(() => platform.supports('global-shortcut'));
+const canWatchFolder = computed(() => platform.supports('folder-watch'));
+
+async function toggleShortcut(): Promise<void> {
+  if (!platform.registerGlobalShortcut) {
+    error.value = '当前平台不支持全局快捷键';
+    return;
+  }
+  if (shortcutRegistered.value) {
+    await platform.unregisterGlobalShortcut?.(shortcutAccelerator);
+    shortcutRegistered.value = false;
+    return;
+  }
+  try {
+    await platform.registerGlobalShortcut(shortcutAccelerator);
+    await platform.onShortcut?.(() => {
+      void router.push({ name: 'chat' });
+    });
+    shortcutRegistered.value = true;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+async function toggleWatch(): Promise<void> {
+  if (!platform.watchFolder) {
+    error.value = '当前平台不支持文件夹监听';
+    return;
+  }
+  if (watching.value) {
+    await stopWatching?.();
+    stopWatching = null;
+    watching.value = false;
+    return;
+  }
+  const target = watchPath.value.trim();
+  if (!target) {
+    error.value = '请填写要监听的目录绝对路径';
+    return;
+  }
+  try {
+    stopWatching = await platform.watchFolder('manual', target, (event) => {
+      recentChanges.value = [...event.paths, ...recentChanges.value].slice(0, 5);
+    });
+    watching.value = true;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  }
 }
 
 void platform.getVersion().then((value) => {
@@ -135,6 +196,48 @@ void platform.getVersion().then((value) => {
           {{ t('profile.clear') }}
         </t-button>
       </div>
+
+      <div v-if="canShortcut || canWatchFolder" class="wkq-card">
+        <div class="profile__row">
+          <span>桌面增强</span>
+          <span class="wkq-muted">P1</span>
+        </div>
+
+        <div v-if="canShortcut" class="profile__row">
+          <span>全局唤起快捷键</span>
+          <t-button
+            size="extra-small"
+            :theme="shortcutRegistered ? 'success' : 'primary'"
+            variant="outline"
+            @click="toggleShortcut"
+          >
+            {{ shortcutRegistered ? '已注册 ⌘⇧K' : '注册 ⌘⇧K' }}
+          </t-button>
+        </div>
+
+        <template v-if="canWatchFolder">
+          <t-input
+            v-model="watchPath"
+            label="监听目录"
+            placeholder="/Users/me/Documents/knowledge"
+            clearable
+          />
+          <t-button
+            size="extra-small"
+            variant="outline"
+            block
+            :theme="watching ? 'warning' : 'primary'"
+            @click="toggleWatch"
+          >
+            {{ watching ? '停止监听' : '开始监听' }}
+          </t-button>
+          <ul v-if="recentChanges.length" class="profile__changes">
+            <li v-for="(item, index) in recentChanges" :key="index">{{ item }}</li>
+          </ul>
+        </template>
+
+        <p v-if="error" class="profile__error">{{ error }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -211,5 +314,19 @@ void platform.getVersion().then((value) => {
 .profile__segmented button.is-active {
   background: var(--wkq-primary);
   color: #fff;
+}
+
+.profile__changes {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--wkq-text-secondary);
+  word-break: break-all;
+}
+
+.profile__error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #d54941;
 }
 </style>

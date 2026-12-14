@@ -33,7 +33,10 @@ export {
 
 declare global {
   interface Window {
-    __WEKNORA_TAURI__?: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+    __WEKNORA_TAURI__?: {
+      invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+      listen?: (event: string, handler: (payload: unknown) => void) => Promise<() => void>;
+    };
     __WEKNORA_WAILS__?: { call: (method: string, ...args: unknown[]) => Promise<unknown> };
     __WEKNORA_HARMONY__?: { postMessage: (message: string) => void };
   }
@@ -74,7 +77,7 @@ export function resolvePlatformAdapter(options: ResolveAdapterOptions = {}): Pla
   const tauri = globalWindow?.__WEKNORA_TAURI__;
   if (options.force === 'tauri' || (!options.force && tauri)) {
     if (!tauri) throw new Error('未注入 Tauri invoke（__WEKNORA_TAURI__）');
-    return new TauriAdapter({ ...options, invoke: tauri.invoke });
+    return new TauriAdapter({ ...options, invoke: tauri.invoke, ...(tauri.listen ? { listen: tauri.listen } : {}) });
   }
 
   const wails = globalWindow?.__WEKNORA_WAILS__;

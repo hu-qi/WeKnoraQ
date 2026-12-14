@@ -1,6 +1,12 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import { Conversation, type ChatMessage, type KnowledgeBase } from '@weknoraq/core';
+import {
+  Conversation,
+  ConversationCache,
+  type ChatMessage,
+  type KnowledgeBase,
+} from '@weknoraq/core';
+import { platform } from '../platform';
 import { useInstanceStore } from './instance';
 
 /**
@@ -17,6 +23,41 @@ export const useChatStore = defineStore('chat', () => {
   const knowledgeBases = ref<readonly KnowledgeBase[]>([]);
 
   let conversation: Conversation | null = null;
+
+  // 会话历史落盘：与实例数据共用 storage 端口但独立 scope，避免互相覆盖。
+  const cache = new ConversationCache(platform.createStorage('conversation'));
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function persistNow(): void {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (!conversation) return;
+    void cache.save(conversation.snapshot());
+  }
+
+  /** 流式增量很密集，合并写盘，避免每来一个 token 就落一次盘。 */
+  function schedulePersist(): void {
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      if (conversation) void cache.save(conversation.snapshot());
+    }, 400);
+  }
+
+  /**
+   * 冷启动恢复：读回上次会话。
+   * 未完成的流式消息由 core 降级为 error，避免界面永远停在“生成中”。
+   */
+  async function hydrate(): Promise<void> {
+    const session = ensureConversation();
+    if (!session) return;
+    const snapshot = await cache.load();
+    if (!snapshot || snapshot.messages.length === 0) return;
+    session.restore(snapshot);
+    messages.value = [...session.history];
+  }
 
   const canSend = computed(() => Boolean(instanceStore.client) && !streaming.value);
 
@@ -48,9 +89,11 @@ export const useChatStore = defineStore('chat', () => {
           : {}),
         onUpdate: (next) => {
           messages.value = [...next];
+          schedulePersist();
         },
       });
       messages.value = [...session.history];
+      persistNow();
       const last = session.history[session.history.length - 1];
       if (last?.status === 'error') {
         error.value = last.error ?? '对话失败';
@@ -71,6 +114,11 @@ export const useChatStore = defineStore('chat', () => {
     conversation?.reset();
     messages.value = [];
     error.value = null;
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    void cache.clear();
   }
 
   function toggleKnowledgeBase(id: string): void {
@@ -96,6 +144,7 @@ export const useChatStore = defineStore('chat', () => {
     selectedKnowledgeBaseIds,
     canSend,
     send,
+    hydrate,
     abort,
     reset,
     retry,

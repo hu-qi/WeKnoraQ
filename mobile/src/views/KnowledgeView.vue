@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { KnowledgeService, type KnowledgeBase } from '@weknoraq/core';
+import { KnowledgeService, uploadPickedFiles, type KnowledgeBase } from '@weknoraq/core';
 import { useInstanceStore } from '../stores/instance';
 import { useChatStore } from '../stores/chat';
 import { useI18n } from '../i18n/index';
@@ -61,24 +61,47 @@ async function submitImport(): Promise<void> {
   }
 }
 
+const uploading = ref(false);
+const feedback = ref<string | null>(null);
+
 async function pickAndUpload(): Promise<void> {
   const svc = service();
   const kbId = items.value[0]?.id;
-  if (!svc || !kbId) return;
-  const picked = await platform.selectFiles({ multiple: false });
-  if (!picked.length) return;
-  const file = picked[0];
-  if (!file) return;
+  if (!svc) {
+    error.value = '请先连接服务';
+    return;
+  }
+  if (!kbId) {
+    error.value = '请先创建或选择一个知识库';
+    return;
+  }
+
+  uploading.value = true;
   error.value = null;
+  feedback.value = null;
   try {
-    // Web 端无本地文件句柄时提示用户；Tauri/鸿蒙通过原生命令读取字节。
-    if (!file.uri) {
-      error.value = '当前平台未提供文件读取能力，请使用 URL 导入或桌面端';
-      return;
+    // 完整链路：选文件 → 原生读字节（Tauri/鸿蒙/Wails）或浏览器直读 → 上传。
+    const outcome = await uploadPickedFiles({
+      platform,
+      service: svc,
+      knowledgeBaseId: kbId,
+      pick: { multiple: true },
+    });
+
+    if (outcome.uploaded.length) {
+      feedback.value = `已上传 ${outcome.uploaded.length} 个文件`;
     }
-    error.value = null;
+    if (outcome.skipped.length) {
+      error.value = `当前平台无法读取这些文件：${outcome.skipped.join('、')}`;
+    }
+    if (outcome.failed.length) {
+      error.value = outcome.failed.map((item) => `${item.name}: ${item.error}`).join('；');
+    }
+    if (outcome.uploaded.length) await refresh();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    uploading.value = false;
   }
 }
 
@@ -93,7 +116,7 @@ onMounted(refresh);
         <t-button size="small" variant="outline" @click="showImport = !showImport">
           {{ t('knowledge.import') }}
         </t-button>
-        <t-button size="small" variant="outline" @click="pickAndUpload">
+        <t-button size="small" variant="outline" :loading="uploading" @click="pickAndUpload">
           {{ t('knowledge.upload') }}
         </t-button>
       </div>

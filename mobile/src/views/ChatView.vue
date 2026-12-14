@@ -44,6 +44,7 @@ async function loadKnowledgeBases(): Promise<void> {
 }
 
 onMounted(async () => {
+  await chat.hydrate();
   await loadKnowledgeBases();
 });
 

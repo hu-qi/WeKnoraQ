@@ -15,6 +15,9 @@ use tauri_plugin_notification::NotificationExt;
 const STORE_FILE: &str = "store.json";
 const SECRETS_FILE: &str = "secrets.json";
 
+/// 单文件内联读取上限（与 packages/platform/src/files.ts 的 MAX_INLINE_FILE_BYTES 保持一致）。
+const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct KeyValueStore(std::collections::BTreeMap<String, String>);
 
@@ -106,6 +109,25 @@ pub fn save_file(app: AppHandle, name: String, bytes: Vec<u8>) -> Result<Option<
     let path = dir.join(safe_name);
     fs::write(&path, bytes).map_err(|error| format!("写入文件失败: {error}"))?;
     Ok(Some(path.to_string_lossy().to_string()))
+}
+
+/// 读取用户选中的文件字节（上传链路）。
+///
+/// 只接受普通文件并有大小上限：不给前端留一个「按任意路径读磁盘」的后门。
+#[tauri::command]
+pub fn read_file(path: String) -> Result<Vec<u8>, String> {
+    let candidate = Path::new(&path);
+    let metadata = fs::metadata(candidate).map_err(|error| format!("无法读取文件信息: {error}"))?;
+    if !metadata.is_file() {
+        return Err("目标不是普通文件".into());
+    }
+    if metadata.len() > MAX_READ_BYTES {
+        return Err(format!(
+            "文件超过 {} MB 内联上限，请改用临时 URI 分块上传",
+            MAX_READ_BYTES / (1024 * 1024)
+        ));
+    }
+    fs::read(candidate).map_err(|error| format!("读取文件失败: {error}"))
 }
 
 fn sanitize_file_name(name: &str) -> String {
