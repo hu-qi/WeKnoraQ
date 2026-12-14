@@ -135,6 +135,11 @@ jobs:
         run: |
           node -e "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8'));console.log('tauri.conf.json OK')"
           node -e "JSON.parse(require('fs').readFileSync('src-tauri/tauri.desktop.conf.json','utf8'));console.log('tauri.desktop.conf.json OK')"
+
+      # bundleName 规则：7~128 字符、字母开头、至少三段、每段以字母/数字结尾；
+      # 且 tauri identifier 与 harmony bundleName 必须一致（否则签名 profile 与 HAP 不符）。
+      - name: Validate bundleName
+        run: node scripts/check-bundle-name.mjs
           node -e "JSON.parse(require('fs').readFileSync('src-tauri/capabilities/default.json','utf8'));console.log('capabilities OK')"
 
       - name: Validate six-platform build matrix

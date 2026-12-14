@@ -388,6 +388,18 @@ const ITEMS = [
       { file: 'docs/harmony-toolchain.md', contains: ['sign-harmony.sh', 'GetCertChains'] },
     ],
   },
+  {
+    id: 'a16',
+    scope: 'arch',
+    title: '包名规则校验（7~128 字符 / 字母开头 / ≥3 段 / 与 HAP 一致）',
+    mode: 'automated',
+    checks: [
+      { file: 'scripts/check-bundle-name.mjs', contains: ['MIN_LENGTH = 7', 'MAX_LENGTH = 128', '至少需要 3 段', 'identifier', 'bundleName'] },
+      { file: '.github/workflows/ci.yml', contains: ['Validate bundleName', 'scripts/check-bundle-name.mjs'] },
+      { file: 'src-tauri/tauri.conf.json', contains: ['"identifier": "com.weknoraq.app"'] },
+      { file: 'harmony/AppScope/app.json5', contains: ['"bundleName": "com.weknoraq.app"'] },
+    ],
+  },
 ];
 
 async function fileExists(relative) {
