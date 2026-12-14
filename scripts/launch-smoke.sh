@@ -26,24 +26,29 @@ else
   echo "无 xvfb，直接启动（需要 DISPLAY）"
   "$BIN" >"$LOG" 2>&1 &
 fi
+WRAPPER_PID=$!
 
 # 给 WebView 初始化留出时间
 sleep 12
 
-PID="$(pgrep -f "weknoraq$" | head -1 || true)"
-if [ -z "$PID" ]; then
+# 注意：$WRAPPER_PID 是 xvfb-run，不是应用本身；杀掉它会连带终止本脚本（表现为 143）。
+# 因此这里按二进制路径找真正的应用进程。
+APP_PID="$(pgrep -f "target/debug/weknoraq$" | head -1 || true)"
+[ -z "$APP_PID" ] && APP_PID="$(pgrep -f "weknoraq$" | head -1 || true)"
+
+if [ -z "$APP_PID" ]; then
   echo "FAIL: 进程未存活（启动即退出）"
   echo '--- log ---'
   cat "$LOG"
   exit 1
 fi
-echo "进程存活：PID=$PID"
+echo "进程存活：PID=$APP_PID"
 
 if grep -qE 'panicked at|error while running' "$LOG"; then
   echo "FAIL: 日志出现 panic"
   echo '--- log ---'
   cat "$LOG"
-  kill "$PID" 2>/dev/null || true
+  kill -TERM "$APP_PID" 2>/dev/null || true
   exit 1
 fi
 
@@ -51,11 +56,9 @@ echo '--- log（前 40 行）---'
 head -40 "$LOG"
 echo '--- end ---'
 
-# 清理（appindicator/托盘可能留下子进程）。
-# 注意：pkill 可能连带结束本脚本所在的进程组，导致 step 以 143 退出，
-# 所以这里只按精确路径清理、全部忽略失败，并显式 exit 0。
-kill "$PID" 2>/dev/null || true
-sleep 1
+# 只终止应用本身；xvfb-run 会随应用退出而结束，交给 runner 清理 orphan。
+# 这里所有清理都忽略失败，且显式 exit 0，避免清理动作污染判定结果。
+kill -TERM "$APP_PID" 2>/dev/null || true
 pkill -f 'target/debug/weknoraq' 2>/dev/null || true
 
 echo "PASS: 桌面端启动成功（进程存活、无 panic）"
