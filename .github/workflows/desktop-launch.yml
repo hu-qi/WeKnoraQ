@@ -1,0 +1,109 @@
+name: Desktop launch smoke
+
+# 桌面端「能起来」的真实验证：在真实 Windows / Linux 环境里启动二进制，
+# 断言进程存活且日志无 panic。这一步是 CI 里唯一无法用静态检查替代的验证。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - 'packages/**'
+      - 'mobile/**'
+      - 'scripts/launch-smoke.sh'
+      - 'scripts/launch-smoke.ps1'
+      - '.github/workflows/desktop-launch.yml'
+
+concurrency:
+  group: desktop-launch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux 启动
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf xvfb
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile=false
+
+      - name: 构建前端产物
+        run: pnpm mobile:build
+
+      - name: 构建桌面端
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+
+      - name: 启动冒烟（xvfb）
+        run: bash scripts/launch-smoke.sh src-tauri/target/debug/weknoraq
+
+      - name: 上传启动日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-launch-log
+          path: |
+            /tmp/weknoraq-smoke.*.log
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows 启动
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile=false
+
+      - name: 构建前端产物
+        run: pnpm mobile:build
+
+      - name: 构建桌面端
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+
+      - name: 启动冒烟
+        shell: pwsh
+        run: pwsh -ExecutionPolicy Bypass -File scripts/launch-smoke.ps1 -Bin "src-tauri\target\debug\weknoraq.exe"
+
+      - name: 上传启动日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-launch-log
+          path: |
+            smoke-launch.log
+            smoke-out.log
+            smoke-err.log
+          if-no-files-found: ignore
