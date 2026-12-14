@@ -1,12 +1,18 @@
 /**
  * 最小 WeKnora 上游模拟服务（契约联调用）。
  *
- * 目的不是复刻上游实现，而是把 `endpoints.ts` 里约定的路径、
- * 鉴权头、分页参数、multipart 上传、SSE 事件序列固定下来，
- * 让客户端在 CI 里能对真实 HTTP/SSE 跑一次端到端，而不是只测 mock 过的 fetch。
+ * **路径与真实上游 v0.9.1 对齐**（详见 docs/upstream-probe.md）：
+ * - `GET /health`（根路径，无鉴权）
+ * - `POST /api/v1/sessions` → `{data:{id}}`
+ * - `GET /api/v1/knowledge-bases` → `{data:[…]}`
+ * - `POST /api/v1/knowledge-bases/:id/knowledge/file`（multipart）
+ * - `POST /api/v1/knowledge-bases/:id/knowledge/url`
+ * - `POST /api/v1/knowledge-chat/:session_id`（SSE）
+ * - `GET /api/v1/agents`、`GET /api/v1/models`
  *
- * 真实实例的核对仍由 scripts/probe-endpoints.mjs 完成；
- * 两者互补：这里验「客户端按契约工作」，那里验「契约与上游一致」。
+ * 目的不是复刻上游实现，而是把路径、鉴权头、分页参数、multipart 编码、
+ * SSE 事件序列固定下来，让客户端在 CI 里能对真实 HTTP/SSE 跑一次端到端。
+ * 与真实实例的核对由 scripts/probe-endpoints.mjs 完成，两者互补。
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -25,6 +31,7 @@ export interface MockUpstream {
   readonly baseUrl: string;
   readonly requests: { method: string; path: string; authorized: boolean }[];
   readonly uploads: { kbId: string; filename: string; bytes: number }[];
+  readonly sessions: string[];
   close(): Promise<void>;
 }
 
@@ -43,6 +50,7 @@ export async function startMockUpstream(options: MockUpstreamOptions = {}): Prom
 
   const requests: MockUpstream['requests'] = [];
   const uploads: MockUpstream['uploads'] = [];
+  const sessions: string[] = [];
 
   const server: Server = createServer((req, res) => {
     void handle(req, res);
@@ -55,7 +63,8 @@ export async function startMockUpstream(options: MockUpstreamOptions = {}): Prom
     const authorized = auth === `Bearer ${apiKey}`;
     requests.push({ method: req.method ?? 'GET', path, authorized });
 
-    if (path === '/api/v1/health') {
+    // 健康检查在根路径，且不要求鉴权（与真实上游一致）。
+    if (path === '/health') {
       return json(res, 200, { status: 'ok', version: 'mock' });
     }
 
@@ -63,37 +72,56 @@ export async function startMockUpstream(options: MockUpstreamOptions = {}): Prom
       return json(res, 401, { error: 'unauthorized' });
     }
 
+    if (req.method === 'POST' && path === '/api/v1/sessions') {
+      const id = `sess-${sessions.length + 1}`;
+      sessions.push(id);
+      const body = await readBody(req);
+      const payload = safeJson(body.toString('utf8')) as { title?: string } | null;
+      return json(res, 201, { data: { id, title: payload?.title ?? '', tenant_id: 1 } });
+    }
+
     if (req.method === 'GET' && path === '/api/v1/knowledge-bases') {
       const page = Number(url.searchParams.get('page') ?? '1');
       const pageSize = Number(url.searchParams.get('page_size') ?? '50');
       const start = (page - 1) * pageSize;
-      return json(res, 200, { data: knowledgeBases.slice(start, start + pageSize), total: knowledgeBases.length });
+      return json(res, 200, {
+        data: knowledgeBases.slice(start, start + pageSize),
+        total: knowledgeBases.length,
+      });
     }
 
-    const uploadMatch = /^\/api\/v1\/knowledge-bases\/([^/]+)\/documents$/.exec(path);
+    const uploadMatch = /^\/api\/v1\/knowledge-bases\/([^/]+)\/knowledge\/file$/.exec(path);
     if (req.method === 'POST' && uploadMatch) {
       const body = await readBody(req);
-      // 只取 multipart 里的 filename 与总长度，够断言「确实带了文件」。
       const filename = /filename="([^"]+)"/.exec(body.toString('utf8'))?.[1] ?? 'unknown';
-      uploads.push({ kbId: decodeURIComponent(uploadMatch[1] ?? ''), filename, bytes: body.length });
-      return json(res, 200, { id: `doc-${uploads.length}` });
+      uploads.push({
+        kbId: decodeURIComponent(uploadMatch[1] ?? ''),
+        filename,
+        bytes: body.length,
+      });
+      return json(res, 200, { data: { id: `doc-${uploads.length}` } });
     }
 
-    const importMatch = /^\/api\/v1\/knowledge-bases\/([^/]+)\/documents\/url$/.exec(path);
+    const importMatch = /^\/api\/v1\/knowledge-bases\/([^/]+)\/knowledge\/url$/.exec(path);
     if (req.method === 'POST' && importMatch) {
       const body = await readBody(req);
-      const payload = safeJson(body.toString('utf8'));
-      if (!payload || typeof payload.url !== 'string') {
+      const payload = safeJson(body.toString('utf8')) as { url?: string } | null;
+      if (!payload?.url) {
         return json(res, 400, { error: 'url required' });
       }
-      return json(res, 200, { id: 'doc-url-1' });
+      return json(res, 200, { data: { id: 'doc-url-1' } });
     }
 
     if (req.method === 'GET' && path === '/api/v1/agents') {
       return json(res, 200, { data: agents });
     }
 
-    if (req.method === 'POST' && path === '/api/v1/chat/stream') {
+    if (req.method === 'GET' && path === '/api/v1/models') {
+      return json(res, 200, { data: [{ id: 'model-1', name: 'mock-chat', type: 'chat' }] });
+    }
+
+    const chatMatch = /^\/api\/v1\/(knowledge|agent)-chat\/([^/]+)$/.exec(path);
+    if (req.method === 'POST' && chatMatch) {
       const body = await readBody(req);
       const payload = safeJson(body.toString('utf8')) as { query?: string } | null;
       if (!payload?.query) {
@@ -128,6 +156,7 @@ export async function startMockUpstream(options: MockUpstreamOptions = {}): Prom
     baseUrl: `http://127.0.0.1:${address.port}`,
     requests,
     uploads,
+    sessions,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

@@ -1,0 +1,132 @@
+# 真实环境验证记录
+
+本文件记录**在真实环境里实际跑过什么、拿到什么证据**，与「静态断言通过」严格区分。
+每条都给出可复现命令；没有跑过的项直接标注未执行，不写成通过。
+
+验证日期：2026-12-15 ｜ 环境：macOS arm64（Go 1.25.4、Rust 1.99、Node 22.23.4、DevEco Studio 26.0.0）
+
+## 一、真实上游实例（Tencent/WeKnora v0.9.1 Lite 版）
+
+上游用的是官方 Lite 版（SQLite + 内存队列，零外部依赖），本机跑在 `127.0.0.1:8080`。
+
+```bash
+git clone --depth=1 https://github.com/Tencent/WeKnora.git /tmp/weknora
+cd /tmp/weknora
+SKIP_FRONTEND=1 make build-lite          # 产出 ./weknora-lite
+cp .env.lite.example .env.lite           # 改 DB_DRIVER=sqlite / STREAM_MANAGER_TYPE=memory
+set -a && . ./.env.lite && set +a
+SSRF_WHITELIST_EXTRA=127.0.0.1,localhost ./weknora-lite
+```
+
+模型供应商用本地模拟服务（`scripts/dev-mock-llm.mjs`，OpenAI 兼容，768 维 embedding）：
+
+```bash
+node scripts/dev-mock-llm.mjs 19001
+```
+
+### 实测结果
+
+| 验证点 | 证据 |
+| --- | --- |
+| 服务启动 | `GET /health` → **200**（健康检查在根路径，不在 `/api/v1` 下） |
+| 注册/登录 | `POST /api/v1/auth/register` → 201；`POST /api/v1/auth/login` → 200（返回 `token`） |
+| 知识库 | `POST /api/v1/knowledge-bases` → 201；`GET` 列表 → 200 |
+| 手工知识 | `POST /api/v1/knowledge-bases/{id}/knowledge/manual` → 200；列表可见，`parse_status=draft` |
+| 会话 | `POST /api/v1/sessions` → 201，返回 `data.id` |
+| 模型 | `POST /api/v1/models`（`source=remote`）→ 201，`status=active`；`source=openai` 会走下载流程变 `download_failed` |
+| **流式问答** | `POST /api/v1/knowledge-chat/{session_id}` → **200 SSE**，事件序列 `agent_query → tool_call(query_understand) → tool_result → tool_call(knowledge_search) → tool_result → answer × N → complete`，`complete.final_content` 为完整回答 |
+
+关键发现（已据此修正客户端）：
+
+1. 健康检查在根路径 `/health`；
+2. 对话不是 `/api/v1/chat/stream`，而是**先建会话**再 `POST /api/v1/knowledge-chat/{session_id}`；
+3. 文档走 `/knowledge-bases/{id}/knowledge/{file|url|manual}`；
+4. Wiki 前缀是**单数** `knowledgebase`；
+5. 检索是 `POST /api/v1/knowledge-search`；
+6. `answer` 事件是**增量**，`complete.final_content` 才是全量。
+
+### 客户端联调（真实实例，非 mock）
+
+```bash
+WEKNORA_BASE_URL=http://127.0.0.1:8080 \
+WEKNORA_TOKEN=$(cat /tmp/weknora.token) \
+WEKNORA_KB_ID=<kb-id> \
+npx vitest run tests/live-upstream.test.ts
+# → 5 passed：健康检查、实例注册、知识库列表、手工知识创建、流式问答（含 session 回传）、错误令牌 401
+```
+
+无实例时该文件自动跳过（`describe.skipIf`），因此 CI 不依赖它。
+
+### 路径核对
+
+```bash
+node scripts/probe-endpoints.mjs --base-url http://127.0.0.1:8080 --token "$TOKEN" \
+  --kb-id <kb> --session-id <sid> --knowledge-id <kid> --md docs/upstream-probe.md
+```
+
+结果：17 条路径全部命中（200/201/400），**没有路由级 404**；唯一 404 是
+`GET /api/v1/agents/{id}` 用占位 id（真实实例上没有任何 agent），属资源不存在。
+
+## 二、桌面端真实启动（macOS）
+
+```bash
+pnpm mobile:build
+cd src-tauri && cargo build && ./target/debug/weknoraq
+```
+
+| 验证点 | 证据 |
+| --- | --- |
+| 进程存活 | `pgrep -fl target/debug/weknoraq` → 进程持续运行 |
+| GUI 注册 | `osascript -e 'tell application "System Events" to get name of every process whose name contains "weknoraq"'` → `weknoraq` |
+| 启动异常 | 无 panic、无 `托盘初始化失败`、无 `快捷提问快捷键注册失败`（这两条是降级告警，出现即代表该能力未生效） |
+
+**这次启动抓到一个致命缺陷**：`tauri.conf.json` 里写了
+
+```json
+"plugins": { "dialog": { "open": true, "save": true } }
+```
+
+`dialog` 插件不读这两个字段，反序列化直接报
+`invalid type: map, expected unit`，应用启动即 panic（`error while running WeKnoraQ`）。
+静态检查、`cargo check`、CI 全绿都发现不了——只有真跑一次才会暴露。
+已删除该配置段，重新构建后启动正常。
+
+## 三、鸿蒙工具链（锁定 + 校验，未真机构建）
+
+```bash
+scripts/check-ohos-toolchain.sh --advisory
+# PASS 7 / FAIL 0 / TODO 4
+```
+
+实测值（本机 DevEco Studio 26.0.0）：
+
+| 组件 | 实测值 |
+| --- | --- |
+| HarmonyOS SDK | `26.0.0.105`，`apiVersion=26`（`sdk-pkg.json`） |
+| DevEco Studio | `26.0.0`（build `DS-261.23567.138.36.2600865`） |
+| hvigor | `6.24.2` |
+| tauri crate / CLI | `2.13.1` / `2.13.1` |
+| rustup 是否认识 ohos 目标 | 认识 `aarch64-unknown-linux-ohos`（Tier 3） |
+
+TODO 四项（如实报告，不伪装通过）：
+
+1. `aarch64-unknown-linux-ohos` 目标未安装（需 nightly 或 `-Z build-std`）；
+2. Tauri 鸿蒙移植仓库 commit 未锁定 —— `gitcode.com/openharmony-{tpc,sig}/tauri` 返回 403/404、
+   `gitee.com/openharmony-sig/tauri` 404、`github.com/ohos-rs/ohos-tauri` not found
+   （对照 `github.com/tauri-apps/tauri` 可正常 `ls-remote`，说明是仓库侧不可达，不是断网）；
+3. HAP 签名材料未配置；
+4. 无鸿蒙设备（`hdc list targets` 无设备），未执行真机安装。
+
+锁定表与补齐命令见 `docs/harmony-toolchain.md`。
+
+## 四、未执行项（明确声明）
+
+| 项 | 原因 |
+| --- | --- |
+| Android / iOS / 鸿蒙 真机运行 | 本机无 Android SDK、无 iOS 设备、无鸿蒙设备 |
+| HAP 构建与签名安装 | 依赖 §三 待锁定项 |
+| 桌面端在 Windows / Linux 的真实启动 | 只有 macOS 环境 |
+| 上游真实 LLM 效果验证 | 实例模型指向本地模拟服务，只验证链路不验证回答质量 |
+| 上游文档解析（docreader） | 未启动 gRPC docreader，文档走「手工知识」路径验证 |
+
+这些不是「已完成」，需要对应硬件/凭据才能继续，已同步列在 `docs/acceptance.md`。

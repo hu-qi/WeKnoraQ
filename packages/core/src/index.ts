@@ -112,12 +112,26 @@ export class KnowledgeService {
     return extractKnowledgeBases(payload);
   }
 
+  /** 手工录入一条知识（笔记），无需文件解析服务。 */
+  async createManual(
+    kbId: string,
+    note: { title: string; content: string },
+  ): Promise<{ ok: boolean; documentId?: string }> {
+    const payload = await this.client.request<unknown>(ENDPOINTS.manualKnowledge(kbId), {
+      method: 'POST',
+      body: { title: note.title, content: note.content },
+    });
+    const documentId = extractResourceId(payload);
+    return documentId ? { ok: true, documentId } : { ok: true };
+  }
+
   async importUrl(kbId: string, url: string): Promise<{ ok: boolean; documentId?: string }> {
-    const payload = await this.client.request<{ id?: string } | undefined>(ENDPOINTS.importUrl(kbId), {
+    const payload = await this.client.request<unknown>(ENDPOINTS.importUrl(kbId), {
       method: 'POST',
       body: { url },
     });
-    return payload?.id ? { ok: true, documentId: payload.id } : { ok: true };
+    const documentId = extractResourceId(payload);
+    return documentId ? { ok: true, documentId } : { ok: true };
   }
 
   /** 上传文件：既接受浏览器 File/Blob，也接受原生层读回的字节。 */
@@ -135,11 +149,12 @@ export class KnowledgeService {
       });
       form.append('file', blob, file.name);
     }
-    const payload = await this.client.request<{ id?: string } | undefined>(ENDPOINTS.documents(kbId), {
+    const payload = await this.client.request<unknown>(ENDPOINTS.uploadDocument(kbId), {
       method: 'POST',
       body: form,
     });
-    return payload?.id ? { ok: true, documentId: payload.id } : { ok: true };
+    const documentId = extractResourceId(payload);
+    return documentId ? { ok: true, documentId } : { ok: true };
   }
 }
 
@@ -223,6 +238,29 @@ export async function uploadFileList(options: {
  * 会话快照：跨进程重启后恢复历史。
  * 只保存可安全落盘的内容（消息、引用、sessionId），不保存凭据。
  */
+/**
+ * 从上游返回体里取资源 id。
+ * 真实上游不统一：有 `{id}`、`{data:{id}}`、`{data:{knowledge:{id}}}` 几种包装。
+ */
+function extractResourceId(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  if (typeof record.id === 'string' && record.id) return record.id;
+
+  const data = record.data;
+  if (!data || typeof data !== 'object') return null;
+  const nested = data as Record<string, unknown>;
+  if (typeof nested.id === 'string' && nested.id) return nested.id;
+
+  for (const key of ['knowledge', 'document', 'item', 'result']) {
+    const child = nested[key];
+    if (!child || typeof child !== 'object') continue;
+    const childId = (child as Record<string, unknown>).id;
+    if (typeof childId === 'string' && childId) return childId;
+  }
+  return null;
+}
+
 export type IngestEventType = 'uploaded' | 'skipped' | 'failed';
 
 export interface IngestEvent {
@@ -469,13 +507,16 @@ export class Conversation {
     };
     this.messages = [...this.messages, userMessage, assistantMessage];
     const assistantId = assistantMessage.id;
-    input.onUpdate?.(this.messages);
+    // 非流式（stream=false）不把中间态推给 UI，避免出现「半截回答」。
+    if (input.stream !== false) input.onUpdate?.(this.messages);
 
+    // 真实上游只有 SSE 端点：stream=false 表示「收完再给结果」，过程中不回调。
+    const liveUpdate = input.stream !== false;
     const patch = (updater: (message: ChatMessage) => ChatMessage): void => {
       this.messages = this.messages.map((message) =>
         message.id === assistantId ? updater(message) : message,
       );
-      input.onUpdate?.(this.messages);
+      if (liveUpdate) input.onUpdate?.(this.messages);
     };
 
     const applyDelta = (delta: ChatDelta): void => {
@@ -506,28 +547,6 @@ export class Conversation {
       }
     };
 
-    if (input.stream === false) {
-      const payload = await this.client.request<unknown>(ENDPOINTS.chat, {
-        method: 'POST',
-        body: {
-          session_id: this.sessionId,
-          knowledge_base_ids: input.knowledgeBaseIds,
-          agent_id: input.agentId,
-          query: input.query,
-          stream: false,
-        },
-      });
-      const delta = toDelta('message', JSON.stringify(payload ?? ''));
-      if (delta) applyDelta(delta);
-      const answer = this.messages.find((message) => message.id === assistantId);
-      const finalMessage: ChatMessage = {
-        ...(answer as ChatMessage),
-        status: answer?.status === 'error' ? 'error' : 'done',
-      };
-      patch(() => finalMessage);
-      return finalMessage;
-    }
-
     this.abortController = new AbortController();
     let streamError: unknown = null;
     try {
@@ -540,6 +559,10 @@ export class Conversation {
           ...(input.agentId ? { agentId: input.agentId } : {}),
         },
         signal: this.abortController.signal,
+        // 服务端会话 id 由 api-client 在首次提问时创建并回传，后续复用。
+        onSession: (id) => {
+          this.sessionId = id;
+        },
         onDelta: applyDelta,
         onState: (state) => {
           this.lastState = state;

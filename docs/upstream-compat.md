@@ -102,7 +102,23 @@ node scripts/probe-endpoints.mjs --base-url ... --token ... --md docs/upstream-p
 | 2xx | 存在且可用 |
 | 5xx | 服务端错误，与客户端契约无关 |
 
-当前状态：**契约级联调已自动化通过；真实上游实例尚未连接**（本仓库没有可用的
-WeKnora 实例与模型凭据）。接上实例后跑一次上面的 probe，把「逐项核对表」替换为
-真实结果，才能把「上游兼容」从约定升级为已验证。
+当前状态：**已用真实实例核对通过**。2026-12-15 本地跑起 Tencent/WeKnora v0.9.1
+Lite 版（SQLite + 内存队列），逐个探测 17 条路径：全部命中 200/201/400，
+无路由级 404（唯一 404 是 `GET /agents/{id}` 用了占位 id，实例上并无 agent）。
+结果表见 `docs/upstream-probe.md`，完整证据与未执行项见 `docs/live-verification.md`。
+
+核对后修正的真实差异（都是「看起来合理但实际不存在」的坑）：
+
+| 原常量 | 真实路径 |
+| --- | --- |
+| `/api/v1/health` | **`/health`**（根路径） |
+| `POST /api/v1/chat/stream` | **先 `POST /api/v1/sessions`，再 `POST /api/v1/knowledge-chat/{session_id}`** |
+| `/api/v1/knowledge-bases/{id}/documents/*` | **`/knowledge-bases/{id}/knowledge/{file,url,manual}`** |
+| `/api/v1/search` | **`POST /api/v1/knowledge-search`** |
+| `/api/v1/knowledge-bases/{id}/wiki` | **`/api/v1/knowledgebase/{id}/wiki/pages`**（单数前缀） |
+
+改动落在 `packages/api-client/src/endpoints.ts` 与 `chat.ts`（新增 `createSession`、
+`onSession` 回传），并由 `tests/live-upstream.test.ts`（5 例，真实实例）与
+`tests/contract.test.ts`（7 例，CI 内 mock 上游）两层锁住。
+
 

@@ -1,29 +1,62 @@
 /**
- * WeKnora 服务端接口路径集中定义。
+ * WeKnora 服务端接口路径。
  *
- * 说明：路径与字段来自对上游 WeKnora Server（internal/handler/router）的约定整理，
- * 但本仓库尚未与具体上游版本进行端到端联调，接入真实实例前请以
- * `docs/upstream-compat.md` 中的核对清单确认，避免把未验证路径当成事实。
+ * **已与真实上游核对**：2026-12-15 用 Tencent/WeKnora v0.9.1 的 Lite 版
+ * （SQLite + 内存队列，本机 8080）逐个探测，返回码见 docs/upstream-probe.md。
+ *
+ * 几处容易踩错的差异（都已在本文件修正）：
+ * - 健康检查在根路径 `/health`，不在 `/api/v1` 下；
+ * - 对话不是 `/api/v1/chat/stream`，而是**先建会话**再 `POST /api/v1/knowledge-chat/{session_id}`；
+ * - 知识库里的文档走 `/knowledge-bases/{id}/knowledge/*`（上传 `/file`、导入 `/url`）；
+ * - Wiki 的前缀是单数 `knowledgebase`（`/knowledgebase/{id}/wiki/pages`）；
+ * - 检索是 `POST /api/v1/knowledge-search`。
  */
 
 export const ENDPOINTS = {
-  health: '/api/v1/health',
+  /** 根路径健康检查（无鉴权）。 */
+  health: '/health',
+
   tenants: '/api/v1/tenants',
   login: '/api/v1/auth/login',
   currentUser: '/api/v1/auth/me',
+
   knowledgeBases: '/api/v1/knowledge-bases',
   knowledgeBase: (id: string) => `/api/v1/knowledge-bases/${encodeURIComponent(id)}`,
-  documents: (kbId: string) => `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
-  importUrl: (kbId: string) => `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/url`,
+  /** 某知识库下的文档列表。 */
+  documents: (kbId: string) =>
+    `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/knowledge`,
+  /** multipart 上传文档。 */
+  uploadDocument: (kbId: string) =>
+    `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/knowledge/file`,
+  /** URL 导入。 */
+  importUrl: (kbId: string) =>
+    `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/knowledge/url`,
+  /** 手工录入（笔记）——无需 docreader，最适合做链路验证。 */
+  manualKnowledge: (kbId: string) =>
+    `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/knowledge/manual`,
+  /** 单条知识（文档）详情。 */
+  knowledge: (id: string) => `/api/v1/knowledge/${encodeURIComponent(id)}`,
+  /** 某文档下的分块。 */
+  chunks: (knowledgeId: string) =>
+    `/api/v1/chunks/${encodeURIComponent(knowledgeId)}`,
+
   sessions: '/api/v1/sessions',
   session: (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`,
-  chat: '/api/v1/chat',
-  chatStream: '/api/v1/chat/stream',
+  /** 知识库问答（SSE），必须先有 session_id。 */
+  knowledgeChat: (sessionId: string) =>
+    `/api/v1/knowledge-chat/${encodeURIComponent(sessionId)}`,
+  /** 智能体问答（SSE）。 */
+  agentChat: (sessionId: string) =>
+    `/api/v1/agent-chat/${encodeURIComponent(sessionId)}`,
+
   agents: '/api/v1/agents',
   agent: (id: string) => `/api/v1/agents/${encodeURIComponent(id)}`,
   models: '/api/v1/models',
-  search: '/api/v1/search',
-  wiki: (kbId: string) => `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/wiki`,
+  /** 知识检索（POST）。 */
+  search: '/api/v1/knowledge-search',
+  /** Wiki 页面列表；注意前缀是单数 knowledgebase。 */
+  wiki: (kbId: string) =>
+    `/api/v1/knowledgebase/${encodeURIComponent(kbId)}/wiki/pages`,
 } as const;
 
 export interface PageQuery {

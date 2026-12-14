@@ -33,11 +33,5 @@
     "category": "Productivity",
     "shortDescription": "WeKnora Cross Platform",
     "longDescription": "Tauri 2 全平台 AI 知识工作台：移动端对齐并超越微信小程序，桌面端对齐 Web 端。"
-  },
-  "plugins": {
-    "dialog": {
-      "open": true,
-      "save": true
-    }
   }
 }

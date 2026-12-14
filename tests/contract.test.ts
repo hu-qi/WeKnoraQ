@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  ENDPOINTS,
   HttpError,
   InstanceRegistry,
   WeKnoraHttpClient,
@@ -45,7 +46,7 @@ describe('客户端 ↔ 上游契约', () => {
     });
 
     expect(instance.serverUrl).toBe(upstream.baseUrl);
-    const payload = await client(null).request<{ status: string }>('/api/v1/health');
+    const payload = await client(null).request<{ status: string }>(ENDPOINTS.health);
     expect(payload.status).toBe('ok');
   });
 
@@ -67,9 +68,9 @@ describe('客户端 ↔ 上游契约', () => {
     const result = await service.importUrl('kb-1', 'https://example.com/a');
 
     expect(result).toEqual({ ok: true, documentId: 'doc-url-1' });
-    expect(upstream.requests.some((item) => item.path === '/api/v1/knowledge-bases/kb-1/documents/url')).toBe(
-      true,
-    );
+    expect(
+      upstream.requests.some((item) => item.path === '/api/v1/knowledge-bases/kb-1/knowledge/url'),
+    ).toBe(true);
   });
 
   it('multipart 上传真实到达服务端（字节非空、文件名正确）', async () => {

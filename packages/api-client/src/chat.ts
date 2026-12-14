@@ -41,6 +41,8 @@ export interface ChatStreamOptions {
   readonly onDelta: (delta: ChatDelta) => void;
   readonly onState?: (state: SseState) => void;
   readonly onError?: (error: unknown, attempt: number) => void;
+  /** 服务端会话 id：缺失时先创建，并通过此回调回传。 */
+  readonly onSession?: (sessionId: string) => void;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -90,11 +92,46 @@ export function toDelta(eventName: string, rawData: string): ChatDelta | null {
   return null;
 }
 
-/** 发起一次流式对话；返回最终状态（closed/failed）。 */
+/** 创建会话；真实上游的流式问答必须先有 session_id。 */
+export async function createSession(
+  client: WeKnoraHttpClient,
+  input: { title?: string; description?: string } = {},
+): Promise<string> {
+  const payload = await client.request<{ data?: { id?: string } }>(ENDPOINTS.sessions, {
+    method: 'POST',
+    body: {
+      title: input.title ?? 'WeKnoraQ 会话',
+      description: input.description ?? '',
+    },
+  });
+  const id = payload?.data?.id;
+  if (!id) {
+    throw new Error('创建会话失败：服务端未返回 session id');
+  }
+  return id;
+}
+
+/**
+ * 发起一次流式对话；返回最终状态（closed/failed）。
+ *
+ * 真实契约：`POST /api/v1/knowledge-chat/{session_id}`（SSE）。
+ * 若调用方没给 sessionId，这里先建会话，并通过 `onSession` 回传，
+ * 让上层把 id 记住（避免每次提问都新建会话）。
+ */
 export async function streamChat(options: ChatStreamOptions): Promise<SseState> {
   const { client, request } = options;
-  const url = client.url(ENDPOINTS.chatStream);
-  const client2 = new SseClient({
+
+  let sessionId = request.sessionId;
+  if (!sessionId) {
+    sessionId = await createSession(client, { title: request.query.slice(0, 24) });
+    options.onSession?.(sessionId);
+  }
+
+  const url = client.url(
+    request.agentId ? ENDPOINTS.agentChat(sessionId) : ENDPOINTS.knowledgeChat(sessionId),
+  );
+
+  const sseClient = new SseClient({
     url,
     method: 'POST',
     headers: {
@@ -103,11 +140,11 @@ export async function streamChat(options: ChatStreamOptions): Promise<SseState> 
       ...client.authHeaders(),
     },
     body: JSON.stringify({
-      session_id: request.sessionId,
-      knowledge_base_ids: request.knowledgeBaseIds,
-      agent_id: request.agentId,
       query: request.query,
-      stream: true,
+      knowledge_base_ids: request.knowledgeBaseIds ?? [],
+      knowledge_ids: [],
+      agent_enabled: Boolean(request.agentId),
+      agent_id: request.agentId ?? '',
     }),
     maxAttempts: options.maxAttempts ?? 3,
     ...(options.signal ? { signal: options.signal } : {}),
@@ -120,7 +157,7 @@ export async function streamChat(options: ChatStreamOptions): Promise<SseState> 
     },
   });
 
-  return client2.connect();
+  return sseClient.connect();
 }
 
 function extractReference(payload: Record<string, unknown>): ChatReference | null {

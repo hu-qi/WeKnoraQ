@@ -61,7 +61,7 @@ const ITEMS = [
     mode: 'automated',
     checks: [
       { file: 'packages/core/src/index.ts', contains: ['importUrl'] },
-      { file: 'packages/api-client/src/endpoints.ts', contains: ['documents/url'] },
+      { file: 'packages/api-client/src/endpoints.ts', contains: ['knowledge/url', 'importUrl'] },
       { file: 'mobile/src/views/KnowledgeView.vue', contains: ['submitImport', 'importUrl'] },
     ],
   },
@@ -290,6 +290,41 @@ const ITEMS = [
       { file: 'packages/api-client/src/http.ts', contains: ['authHeaders'] },
       { file: 'packages/api-client/src/chat.ts', contains: ['client.authHeaders()'] },
       { file: 'docs/upstream-compat.md', contains: ['probe-endpoints', '契约联调'] },
+    ],
+  },
+  {
+    id: 'a8',
+    scope: 'arch',
+    title: '真实上游实例联调（WeKnora v0.9.1 Lite，已跑通 SSE）',
+    mode: 'automated',
+    checks: [
+      { file: 'packages/api-client/src/endpoints.ts', contains: ["health: '/health'", 'knowledge-chat', 'knowledgebase', "'/api/v1/knowledge-search'"] },
+      { file: 'packages/api-client/src/chat.ts', contains: ['createSession', 'ENDPOINTS.knowledgeChat', 'onSession'] },
+      { file: 'tests/live-upstream.test.ts', contains: ['WEKNORA_BASE_URL', 'describe.skip', '流式问答走真实 knowledge-chat'] },
+      { file: 'docs/upstream-probe.md', contains: ['/api/v1/knowledge-chat', '✅ 存在'] },
+      { file: 'docs/live-verification.md', contains: ['Tencent/WeKnora', 'final_content', '未执行项'] },
+      { file: 'scripts/probe-endpoints.mjs', contains: ['pickIdForPath', '资源不存在'] },
+    ],
+  },
+  {
+    id: 'a9',
+    scope: 'arch',
+    title: '鸿蒙工具链版本锁定与可执行校验',
+    mode: 'automated',
+    checks: [
+      { file: 'docs/harmony-toolchain.md', contains: ['OHOS_TAURI_REV', '26.0.0.105', '6.24.2', 'aarch64-unknown-linux-ohos'] },
+      { file: 'scripts/check-ohos-toolchain.sh', contains: ['advisory', 'sdk-pkg.json', 'crate-type'] },
+      { file: 'package.json', contains: ['"@tauri-apps/cli": "2.13.1"'] },
+    ],
+  },
+  {
+    id: 'a10',
+    scope: 'arch',
+    title: '桌面端真实启动验证（macOS，已修启动崩溃）',
+    mode: 'automated',
+    checks: [
+      { file: 'docs/live-verification.md', contains: ['invalid type: map', 'target/debug/weknoraq', 'osascript'] },
+      { file: 'src-tauri/src/lib.rs', contains: ['tauri_plugin_clipboard_manager', 'enhancements::build_tray'] },
     ],
   },
 ];

@@ -529,17 +529,29 @@ describe('Conversation snapshot / restore', () => {
   });
 });
 
+/**
+ * 真实契约下流式问答是「先 POST /api/v1/sessions 建会话，再走 knowledge-chat 的 SSE」。
+ * 因此测试里的 fetch 必须按 URL 分派：会话创建返回 JSON，对话返回 SSE。
+ */
+function chatFetch(chunks: readonly string[]) {
+  return vi.fn(async (input: unknown) => {
+    const url = typeof input === 'string' ? input : String((input as Request)?.url ?? input);
+    if (url.includes('/api/v1/sessions')) {
+      return jsonResponse({ data: { id: 'sess-test' } });
+    }
+    return sseResponse([...chunks]);
+  });
+}
+
 describe('Conversation', () => {
   it('流式增量写入同一条 assistant 消息', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        sseResponse([
-          'data: {"content":"你好"}\n\n',
-          'data: {"content":"，世界"}\n\n',
-          'event: done\ndata: \n\n',
-        ]),
-      ),
+      chatFetch([
+        'data: {"content":"你好"}\n\n',
+        'data: {"content":"，世界"}\n\n',
+        'event: done\ndata: \n\n',
+      ]),
     );
 
     const client = new WeKnoraHttpClient({ baseUrl: 'https://a.example.com' });
@@ -562,13 +574,11 @@ describe('Conversation', () => {
   it('收集引用并去重', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        sseResponse([
-          'data: {"references":[{"id":"c1","title":"手册"}]}\n\n',
-          'data: {"references":[{"id":"c1","title":"手册"}]}\n\n',
-          'data: {"references":[{"id":"c2","title":"FAQ"}]}\n\n',
-        ]),
-      ),
+      chatFetch([
+        'data: {"references":[{"id":"c1","title":"手册"}]}\n\n',
+        'data: {"references":[{"id":"c1","title":"手册"}]}\n\n',
+        'data: {"references":[{"id":"c2","title":"FAQ"}]}\n\n',
+      ]),
     );
 
     const client = new WeKnoraHttpClient({ baseUrl: 'https://a.example.com' });
@@ -578,10 +588,7 @@ describe('Conversation', () => {
   });
 
   it('服务端返回错误事件时消息标记 error 并可重试', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => sseResponse(['event: error\ndata: 配额已用尽\n\n'])),
-    );
+    vi.stubGlobal('fetch', chatFetch(['event: error\ndata: 配额已用尽\n\n']));
 
     const client = new WeKnoraHttpClient({ baseUrl: 'https://a.example.com' });
     const conversation = new Conversation({ client, idFactory: makeIdFactory(), now: () => 1 });
@@ -595,7 +602,11 @@ describe('Conversation', () => {
   it('流失败且达到重试上限后标记 error（不吞异常）', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => {
+      vi.fn(async (input: unknown) => {
+        const url = typeof input === 'string' ? input : String((input as Request)?.url ?? input);
+        if (url.includes('/api/v1/sessions')) {
+          return jsonResponse({ data: { id: 'sess-test' } });
+        }
         throw new Error('network down');
       }),
     );
@@ -608,15 +619,22 @@ describe('Conversation', () => {
     expect(conversation.state).toBe('failed');
   });
 
-  it('非流式模式一次性取回答案', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ content: '完整回答' })));
+  it('非流式模式收完流再返回，过程中不回调 onUpdate', async () => {
+    vi.stubGlobal('fetch', chatFetch(['data: {"content":"完整回答"}\n\n']));
 
     const client = new WeKnoraHttpClient({ baseUrl: 'https://a.example.com' });
     const conversation = new Conversation({ client, idFactory: makeIdFactory(), now: () => 1 });
-    const answer = await conversation.send({ query: 'hi', stream: false });
+    const updates: number[] = [];
+    const answer = await conversation.send({
+      query: 'hi',
+      stream: false,
+      onUpdate: (messages) => updates.push(messages.length),
+    });
 
     expect(answer.content).toBe('完整回答');
     expect(answer.status).toBe('done');
+    // 真实上游只有 SSE：stream=false 只是不把中间态推给 UI。
+    expect(updates).toHaveLength(0);
   });
 
   it('reset 清空会话状态', async () => {
