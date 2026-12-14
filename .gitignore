@@ -14,6 +14,17 @@ target/
 src-tauri/gen/android/.gradle/
 src-tauri/gen/apple/build/
 
+# harmony (hvigor 产物 + 构建时从 mobile/dist 复制的 rawfile)
+harmony/entry/build/
+harmony/build/
+harmony/.hvigor/
+harmony/.idea/
+harmony/oh_modules/
+harmony/entry/oh_modules/
+harmony/entry/src/main/resources/rawfile/
+harmony/local.properties
+harmony/entry/.preview/
+
 # test / coverage
 coverage/
 test-results/

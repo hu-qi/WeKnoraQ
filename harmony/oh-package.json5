@@ -1,0 +1,8 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "weknoraq_harmony",
+  "version": "0.1.0",
+  "description": "WeKnoraQ 鸿蒙壳工程（Web 容器加载 mobile/dist）",
+  "dependencies": {},
+  "devDependencies": {}
+}

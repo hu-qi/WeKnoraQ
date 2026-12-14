@@ -1,0 +1,131 @@
+name: Mobile artifacts
+
+# 移动端「能构建出安装包」的真实验证：
+# - Android：真实 Android SDK/NDK 交叉编译 + Gradle 出 APK
+# - iOS：真实 Xcode 构建出未签名 .app（真机/上架需要证书，不在 CI 里假装）
+#
+# 与 CI（类型/单测）分开：这里耗时长（10~20 分钟），只在相关路径变化或手动时跑。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - 'mobile/**'
+      - 'packages/**'
+      - '.github/workflows/mobile-artifacts.yml'
+
+concurrency:
+  group: mobile-artifacts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 NDK 与构建工具
+        run: |
+          sdkmanager --install "ndk;26.1.10909125" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/26.1.10909125"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Rust + Android target
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile=false
+
+      - name: 构建前端产物
+        run: pnpm mobile:build
+
+      - name: 生成 Android 工程
+        run: pnpm tauri android init --ci
+
+      - name: 构建 APK（aarch64）
+        run: pnpm tauri android build --apk --target aarch64
+
+      - name: 列出产物
+        if: always()
+        run: |
+          find src-tauri/gen/android -name '*.apk' -o -name '*.aab' 2>/dev/null | head -10
+          find src-tauri/gen/android -name '*.apk' -exec ls -lh {} \; 2>/dev/null | head -5
+
+      - name: 上传 APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: |
+            src-tauri/gen/android/app/build/outputs/**/*.apk
+          if-no-files-found: warn
+
+  ios:
+    name: iOS 未签名产物
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Rust + iOS target
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile=false
+
+      - name: 构建前端产物
+        run: pnpm mobile:build
+
+      - name: 生成 iOS 工程
+        run: pnpm tauri ios init --ci
+
+      - name: 构建（不签名）
+        run: pnpm tauri ios build --no-codesign --debug
+
+      - name: 列出产物
+        if: always()
+        run: |
+          find src-tauri/gen/apple -name '*.app' -maxdepth 6 2>/dev/null | head -5
+          find ~/Library/Developer/Xcode/DerivedData -name '*.app' -maxdepth 8 2>/dev/null | head -5
+
+      - name: 上传 .app
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-app
+          path: |
+            src-tauri/gen/apple/build/**/*.app
+          if-no-files-found: warn
