@@ -51,8 +51,12 @@ echo '--- log（前 40 行）---'
 head -40 "$LOG"
 echo '--- end ---'
 
-# 清理（appindicator/托盘可能留下子进程）
+# 清理（appindicator/托盘可能留下子进程）。
+# 注意：pkill 可能连带结束本脚本所在的进程组，导致 step 以 143 退出，
+# 所以这里只按精确路径清理、全部忽略失败，并显式 exit 0。
 kill "$PID" 2>/dev/null || true
-pkill -f 'weknoraq$' 2>/dev/null || true
+sleep 1
+pkill -f 'target/debug/weknoraq' 2>/dev/null || true
 
 echo "PASS: 桌面端启动成功（进程存活、无 panic）"
+exit 0
