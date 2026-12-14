@@ -206,10 +206,23 @@ pub fn set_theme(app: AppHandle, theme: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn window_state(window: WebviewWindow) -> Result<WindowStatePayload, String> {
-    Ok(WindowStatePayload {
-        is_maximized: window.is_maximized().unwrap_or(false),
-        is_fullscreen: window.is_fullscreen().unwrap_or(false),
-    })
+    // 移动端（Android/iOS）没有桌面窗口管理概念：这些方法在移动端不存在，
+    // 不分支会直接编译失败。移动端如实返回 false，前端按能力矩阵降级。
+    #[cfg(desktop)]
+    {
+        return Ok(WindowStatePayload {
+            is_maximized: window.is_maximized().unwrap_or(false),
+            is_fullscreen: window.is_fullscreen().unwrap_or(false),
+        });
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = window;
+        Ok(WindowStatePayload {
+            is_maximized: false,
+            is_fullscreen: false,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -222,15 +235,30 @@ pub struct WindowStatePayload {
 
 #[tauri::command]
 pub fn window_minimize(window: WebviewWindow) -> Result<(), String> {
-    window.minimize().map_err(|error| error.to_string())
+    #[cfg(desktop)]
+    {
+        return window.minimize().map_err(|error| error.to_string());
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = window;
+        Err("移动端不支持窗口最小化".into())
+    }
 }
 
 #[tauri::command]
 pub fn window_toggle_maximize(window: WebviewWindow) -> Result<(), String> {
-    if window.is_maximized().unwrap_or(false) {
-        window.unmaximize().map_err(|error| error.to_string())
-    } else {
-        window.maximize().map_err(|error| error.to_string())
+    #[cfg(desktop)]
+    {
+        if window.is_maximized().unwrap_or(false) {
+            return window.unmaximize().map_err(|error| error.to_string());
+        }
+        return window.maximize().map_err(|error| error.to_string());
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = window;
+        Err("移动端不支持窗口最大化".into())
     }
 }
 

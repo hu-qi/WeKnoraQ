@@ -119,6 +119,34 @@ TODO 四项（如实报告，不伪装通过）：
 
 锁定表与补齐命令见 `docs/harmony-toolchain.md`。
 
+### 真实模型验证（Ollama 本地推理，非模拟）
+
+前面用的是本地模拟模型（验证链路）。为验证「真实模型也能出正确答案」，本机装了
+Ollama 并拉取 `qwen2.5:0.5b`（397 MB），接进同一个上游实例：
+
+```bash
+brew install ollama
+ollama serve &
+ollama pull qwen2.5:0.5b
+
+# 接进上游（source=local 表示 Ollama 托管；base_url 指向本地 11434）
+POST /api/v1/models
+{"name":"qwen2.5:0.5b","type":"KnowledgeQA","source":"local",
+ "parameters":{"base_url":"http://127.0.0.1:11434","provider":"ollama","interface_type":"ollama"}}
+```
+
+实测（删除模拟模型后，实例上只剩真实模型）：
+
+```
+SSE 200
+事件：agent_query → tool_call(query_understand) → tool_call(knowledge_search)
+      → tool_result ×2 → answer ×11（增量）→ complete
+最终回答："这个知识库的主题是"联调"。"
+```
+
+这句话是模型读了知识库里那条「联调笔记」后生成的，不是脚本里的固定文本——
+说明检索 + 真实推理 + SSE 增量整条链路都成立。
+
 ## 三·补充、跨平台桌面启动冒烟（Windows / Linux，CI 内真实执行）
 
 macOS 只能证明「macOS 能起来」。Windows / Linux 通过

@@ -1,8 +1,10 @@
 //! 桌面端增强能力：全局快捷键、文件夹监听、多窗口、快捷问答浮窗、剪贴板、截图。
 //!
-//! 与 commands.rs 的分工：
-//! - commands.rs 负责“前端直接调用的数据/窗口能力”；
-//! - 这里负责“事件型 / 窗口型能力”——注册后由原生侧主动 emit，前端通过 listen 订阅。
+//! 平台分层：
+//! - 桌面（Windows/macOS/Linux/鸿蒙 PC）：全部实现；
+//! - 移动（Android/iOS/鸿蒙手机）：托盘/快捷键/多窗口/浮窗在移动端没有对应概念，
+//!   这里提供返回明确错误的**同名命令**，保证 `generate_handler!` 在两端都能编译，
+//!   前端拿到错误后自然降级（能力矩阵本来就不声明这些能力）。
 //!
 //! 事件名统一带 `weknoraq://` 前缀，避免与插件自身事件冲突。
 
@@ -11,8 +13,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, State, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+
+#[cfg(desktop)]
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const SHORTCUT_EVENT: &str = "weknoraq://shortcut";
@@ -23,7 +29,11 @@ pub const QUICK_ASK_ACCELERATOR: &str = "CommandOrControl+Shift+Space";
 pub const QUICK_ASK_LABEL: &str = "quick-ask";
 
 /// 截图落盘后的最大回读大小（截图 PNG 通常 < 8MB）。
+#[cfg(desktop)]
 const MAX_SCREENSHOT_BYTES: u64 = 32 * 1024 * 1024;
+
+#[cfg(not(desktop))]
+const MOBILE_UNSUPPORTED: &str = "移动端不支持该能力";
 
 /// 文件夹监听登记表：key 由前端指定，便于多目录并存与精确停止。
 #[derive(Default)]
@@ -31,6 +41,7 @@ pub struct WatchRegistry {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
 }
 
+#[cfg(desktop)]
 fn accelerator_to_shortcut(accelerator: &str) -> Result<Shortcut, String> {
     accelerator
         .parse::<Shortcut>()
@@ -40,21 +51,39 @@ fn accelerator_to_shortcut(accelerator: &str) -> Result<Shortcut, String> {
 /// 注册一个全局快捷键；按下时 emit `weknoraq://shortcut`，payload 为加速键字符串。
 #[tauri::command]
 pub fn register_shortcut(app: AppHandle, accelerator: String) -> Result<bool, String> {
-    let shortcut = accelerator_to_shortcut(&accelerator)?;
-    app.global_shortcut()
-        .register(shortcut)
-        .map_err(|error| format!("注册快捷键失败: {error}"))?;
-    Ok(true)
+    #[cfg(desktop)]
+    {
+        let shortcut = accelerator_to_shortcut(&accelerator)?;
+        app.global_shortcut()
+            .register(shortcut)
+            .map_err(|error| format!("注册快捷键失败: {error}"))?;
+        let _ = &app;
+        return Ok(true);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, accelerator);
+        Err(MOBILE_UNSUPPORTED.into())
+    }
 }
 
 /// 注销全局快捷键（应用退出或用户在设置里关闭时调用）。
 #[tauri::command]
 pub fn unregister_shortcut(app: AppHandle, accelerator: String) -> Result<bool, String> {
-    let shortcut = accelerator_to_shortcut(&accelerator)?;
-    app.global_shortcut()
-        .unregister(shortcut)
-        .map_err(|error| format!("注销快捷键失败: {error}"))?;
-    Ok(true)
+    #[cfg(desktop)]
+    {
+        let shortcut = accelerator_to_shortcut(&accelerator)?;
+        app.global_shortcut()
+            .unregister(shortcut)
+            .map_err(|error| format!("注销快捷键失败: {error}"))?;
+        let _ = &app;
+        return Ok(true);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, accelerator);
+        Err(MOBILE_UNSUPPORTED.into())
+    }
 }
 
 /// 开始监听目录（递归）。变化以 `weknoraq://folder-changed` 事件推送。
@@ -124,53 +153,69 @@ pub async fn open_window(
     width: Option<f64>,
     height: Option<f64>,
 ) -> Result<String, String> {
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+    #[cfg(desktop)]
+    {
+        if let Some(existing) = app.get_webview_window(&label) {
+            let _ = existing.show();
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+            return Ok(label);
+        }
+
+        WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(route.into()))
+            .title(title)
+            .inner_size(width.unwrap_or(1100.0), height.unwrap_or(760.0))
+            .min_inner_size(480.0, 400.0)
+            .build()
+            .map_err(|error| format!("创建窗口失败: {error}"))?;
+
         return Ok(label);
     }
-
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(route.into()))
-        .title(title)
-        .inner_size(width.unwrap_or(1100.0), height.unwrap_or(760.0))
-        .min_inner_size(480.0, 400.0)
-        .build()
-        .map_err(|error| format!("创建窗口失败: {error}"))?;
-
-    Ok(label)
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, title, route, width, height);
+        Err(format!("{MOBILE_UNSUPPORTED}（{label}）"))
+    }
 }
 
 /// 打开 / 关闭快捷问答浮窗（无边框、置顶、不进任务栏）。
 #[tauri::command]
 pub fn toggle_quick_ask(app: AppHandle) -> Result<bool, String> {
-    if let Some(existing) = app.get_webview_window(QUICK_ASK_LABEL) {
-        let visible = existing.is_visible().unwrap_or(false);
-        let focused = existing.is_focused().unwrap_or(false);
-        if visible && focused {
-            let _ = existing.hide();
-            return Ok(false);
+    #[cfg(desktop)]
+    {
+        if let Some(existing) = app.get_webview_window(QUICK_ASK_LABEL) {
+            let visible = existing.is_visible().unwrap_or(false);
+            let focused = existing.is_focused().unwrap_or(false);
+            if visible && focused {
+                let _ = existing.hide();
+                return Ok(false);
+            }
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return Ok(true);
         }
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(true);
+
+        WebviewWindowBuilder::new(
+            &app,
+            QUICK_ASK_LABEL,
+            WebviewUrl::App("index.html#/quick".into()),
+        )
+        .title("快速提问")
+        .inner_size(460.0, 190.0)
+        .resizable(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|error| format!("创建浮窗失败: {error}"))?;
+
+        Ok(true)
     }
-
-    WebviewWindowBuilder::new(
-        &app,
-        QUICK_ASK_LABEL,
-        WebviewUrl::App("index.html#/quick".into()),
-    )
-    .title("快速提问")
-    .inner_size(460.0, 190.0)
-    .resizable(true)
-    .decorations(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .build()
-    .map_err(|error| format!("创建浮窗失败: {error}"))?;
-
-    Ok(true)
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err(MOBILE_UNSUPPORTED.into())
+    }
 }
 
 /// 读取系统剪贴板文本（采集入口）。
@@ -191,54 +236,64 @@ pub fn clipboard_write(app: AppHandle, text: String) -> Result<(), String> {
 
 /// 调系统截图工具做区域截图，返回 PNG 字节。
 ///
-/// 不引入 Rust 截屏 crate：跨平台依赖重、Linux 还需要 X11/Wayland 分支；
-/// 直接用各平台系统工具，缺失时返回明确错误由前端提示。
+/// 桌面端不引入 Rust 截屏 crate：跨平台依赖重、Linux 还要分 X11/Wayland；
+/// 直接用各平台系统工具，缺失时返回明确错误由前端提示。移动端用系统相册/截图，
+/// 不在这里实现。
 #[tauri::command]
 pub fn capture_screenshot() -> Result<Vec<u8>, String> {
-    let dir = std::env::temp_dir().join("weknoraq");
-    std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败: {error}"))?;
-    let target = dir.join(format!("shot-{}.png", std::process::id()));
+    #[cfg(desktop)]
+    {
+        let dir = std::env::temp_dir().join("weknoraq");
+        std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败: {error}"))?;
+        let target = dir.join(format!("shot-{}.png", std::process::id()));
 
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("screencapture")
-        .args(["-i", "-x", &target.to_string_lossy()])
-        .status();
+        #[cfg(target_os = "macos")]
+        let status = std::process::Command::new("screencapture")
+            .args(["-i", "-x", &target.to_string_lossy()])
+            .status();
 
-    #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-             $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; \
-             $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; \
-             $g=[System.Drawing.Graphics]::FromImage($bmp); \
-             $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); \
-             $bmp.Save($env:TEMP + '\\weknoraq-shot.png')",
-        ])
-        .status();
+        #[cfg(target_os = "windows")]
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                 $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; \
+                 $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; \
+                 $g=[System.Drawing.Graphics]::FromImage($bmp); \
+                 $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); \
+                 $bmp.Save($env:TEMP + '\\weknoraq-shot.png')",
+            ])
+            .status();
 
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("gnome-screenshot")
-        .args(["-a", "-f", &target.to_string_lossy()])
-        .status();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let status = std::process::Command::new("gnome-screenshot")
+            .args(["-a", "-f", &target.to_string_lossy()])
+            .status();
 
-    let status = status.map_err(|error| format!("调用系统截图工具失败: {error}"))?;
-    if !status.success() {
-        return Err("截图被取消或系统缺少截图工具".into());
+        let status = status.map_err(|error| format!("调用系统截图工具失败: {error}"))?;
+        if !status.success() {
+            return Err("截图被取消或系统缺少截图工具".into());
+        }
+
+        #[cfg(target_os = "windows")]
+        let target = std::env::temp_dir().join("weknoraq-shot.png");
+
+        let metadata =
+            std::fs::metadata(&target).map_err(|error| format!("读取截图失败: {error}"))?;
+        if metadata.len() > MAX_SCREENSHOT_BYTES {
+            return Err("截图超过 32MB 上限".into());
+        }
+        return std::fs::read(&target).map_err(|error| format!("读取截图失败: {error}"));
     }
-
-    #[cfg(target_os = "windows")]
-    let target = std::env::temp_dir().join("weknoraq-shot.png");
-
-    let metadata = std::fs::metadata(&target).map_err(|error| format!("读取截图失败: {error}"))?;
-    if metadata.len() > MAX_SCREENSHOT_BYTES {
-        return Err("截图超过 32MB 上限".into());
+    #[cfg(not(desktop))]
+    {
+        Err(MOBILE_UNSUPPORTED.into())
     }
-    std::fs::read(&target).map_err(|error| format!("读取截图失败: {error}"))
 }
 
 /// 托盘菜单：显示主窗口 / 快捷提问 / 退出。由 lib.rs 在 setup 阶段构建。
+#[cfg(desktop)]
 pub fn build_tray(app: &AppHandle) -> Result<(), String> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::TrayIconBuilder;
@@ -251,7 +306,6 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let menu = Menu::with_items(app, &[&show, &quick, &quit]).map_err(|error| error.to_string())?;
 
-    let handle = app.clone();
     let mut builder = TrayIconBuilder::with_id("weknoraq-tray")
         .tooltip("WeKnoraQ")
         .menu(&menu)
@@ -275,27 +329,39 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
         builder = builder.icon(icon.clone());
     }
 
-    let _ = handle;
     builder
         .build(app)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
+/// 移动端没有托盘，保留同名函数让调用处无需 cfg 分支。
+#[cfg(not(desktop))]
+pub fn build_tray(_app: &AppHandle) -> Result<(), String> {
+    Ok(())
+}
+
 /// 浮窗失焦自动隐藏：避免它长期挡在其它应用前面。
 pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
-    if window.label() != QUICK_ASK_LABEL {
-        return;
+    #[cfg(desktop)]
+    {
+        if window.label() != QUICK_ASK_LABEL {
+            return;
+        }
+        if matches!(
+            event,
+            WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }
+        ) {
+            let _ = window.hide();
+        }
     }
-    if matches!(
-        event,
-        WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }
-    ) {
-        let _ = window.hide();
+    #[cfg(not(desktop))]
+    {
+        let _ = (window, event);
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::{accelerator_to_shortcut, QUICK_ASK_ACCELERATOR};
 

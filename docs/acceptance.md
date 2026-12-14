@@ -76,8 +76,9 @@ CI 里同一套断言在 `.github/workflows/ci.yml` 的 `js` job 执行，报告
    依赖 `docs/harmony-toolchain.md` 里标注的待锁定项（移植仓库 commit、签名材料）；
 2. **桌面端只在 macOS 真机启动过**（进程存活 + GUI 注册 + 无 panic），Windows / Linux
    未在真实桌面环境启动；
-3. **上游只验证链路不验证回答质量**：实例的模型指向本地模拟服务
-   （`scripts/dev-mock-llm.mjs`），SSE/检索/会话链路真实，模型效果不代表生产；
+3. **上游已验证真实模型**：实例先接本地模拟模型跑通链路，再换成本机 Ollama
+   `qwen2.5:0.5b` 跑真实推理，回答由知识库内容生成（见 `docs/live-verification.md`）；
+   但模型规模很小，效果不代表生产模型；
 4. **docreader 未启动**：文档解析走「手工知识」路径验证，PDF/DOCX 解析链路未跑；
 5. 本地 Lite（sidecar）仅预留 `lite` feature（P2）；
 6. `apps`/`wiki` 等管理页面在移动端未实现（桌面端与上游职责）；
