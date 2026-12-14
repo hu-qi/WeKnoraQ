@@ -187,6 +187,30 @@ export class HarmonyAdapter implements PlatformAdapter {
     if (this.deviceType === 'pc') await this.call('window.close');
   }
 
+  async readClipboardText(): Promise<string | null> {
+    const value = await this.call('clipboard.read');
+    return typeof value === 'string' ? value : null;
+  }
+
+  async writeClipboardText(text: string): Promise<boolean> {
+    const result = await this.call('clipboard.write', { text });
+    return result === true;
+  }
+
+  /** 鸿蒙截图由原生侧完成并回传 base64。 */
+  async captureScreenshot(): Promise<PickedFile | null> {
+    const result = await this.call('screenshot.capture');
+    if (typeof result !== 'string' || !result) return null;
+    const bytes = toBytes(result);
+    assertFileSize(bytes);
+    return {
+      name: `screenshot-${Date.now()}.png`,
+      size: bytes.byteLength,
+      mimeType: 'image/png',
+      bytes,
+    };
+  }
+
   createStorage(scope: string): InstanceStorage {
     return {
       read: async () => {

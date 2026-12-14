@@ -186,6 +186,78 @@ describe('TauriAdapter', () => {
     const stop = await adapter.watchFolder?.('id', '/tmp', () => {});
     await stop?.();
   });
+
+  it('打开独立窗口：透传 label/title/route 并返回是否成功', async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const adapter = new TauriAdapter({
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        return 'weknoraq-chat';
+      },
+    });
+
+    const ok = await adapter.openWindow({
+      label: 'weknoraq-chat',
+      title: 'WeKnoraQ · 对话',
+      route: '#/chat',
+      width: 1200,
+      height: 820,
+    });
+
+    expect(ok).toBe(true);
+    expect(calls[0]).toMatchObject({
+      command: 'open_window',
+      args: { label: 'weknoraq-chat', route: '#/chat', width: 1200, height: 820 },
+    });
+  });
+
+  it('快捷问答浮窗开关返回可见状态', async () => {
+    const adapter = new TauriAdapter({ invoke: async () => true });
+    expect(await adapter.toggleQuickAsk?.()).toBe(true);
+  });
+
+  it('剪贴板读写在空内容时降级为 null/false', async () => {
+    const adapter = new TauriAdapter({
+      invoke: async (command: string) => {
+        if (command === 'clipboard_read') return null;
+        return undefined;
+      },
+    });
+    expect(await adapter.readClipboardText?.()).toBeNull();
+    expect(await adapter.writeClipboardText?.('x')).toBe(true);
+  });
+
+  it('截图返回 PNG 字节并带正确 mime', async () => {
+    const adapter = new TauriAdapter({ invoke: async () => [137, 80, 78, 71] });
+    const shot = await adapter.captureScreenshot?.();
+    expect(shot?.mimeType).toBe('image/png');
+    expect(shot?.name).toMatch(/^screenshot-\d+\.png$/);
+    expect([...(shot?.bytes as Uint8Array)]).toEqual([137, 80, 78, 71]);
+  });
+
+  it('系统拖放把路径映射为 PickedFile（不含字节，等待 readFile）', async () => {
+    const listeners: { event: string; handler: (payload: unknown) => void }[] = [];
+    const adapter = new TauriAdapter({
+      invoke: async () => null,
+      listen: async (event, handler) => {
+        listeners.push({ event, handler });
+        return () => {};
+      },
+    });
+
+    const received: { name: string; uri?: string; mimeType: string }[] = [];
+    await adapter.onFileDrop?.((files) => {
+      for (const file of files) {
+        received.push({ name: file.name, ...(file.uri ? { uri: file.uri } : {}), mimeType: file.mimeType });
+      }
+    });
+
+    expect(listeners[0]?.event).toBe('tauri://drag-drop');
+    listeners[0]?.handler({ paths: ['/tmp/vault/note.md'] });
+    expect(received).toEqual([
+      { name: 'note.md', uri: '/tmp/vault/note.md', mimeType: 'text/markdown' },
+    ]);
+  });
 });
 
 describe('WailsAdapter', () => {

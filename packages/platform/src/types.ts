@@ -45,6 +45,15 @@ export interface FolderChangeEvent {
   readonly paths: readonly string[];
 }
 
+/** 独立窗口请求：route 为前端 hash 路由（如 `#/chat`）。 */
+export interface WindowRequest {
+  readonly label: string;
+  readonly title: string;
+  readonly route: string;
+  readonly width?: number;
+  readonly height?: number;
+}
+
 /** 取消订阅。 */
 export type Unsubscribe = () => void | Promise<void>;
 
@@ -97,6 +106,19 @@ export interface PlatformAdapter {
     path: string,
     handler: (event: FolderChangeEvent) => void,
   ): Promise<Unsubscribe>;
+  /** 独立原生窗口（桌面端）；Web 降级为 window.open。 */
+  openWindow?(request: WindowRequest): Promise<boolean>;
+  /** 快捷问答浮窗开关（桌面端，置顶小窗）。 */
+  toggleQuickAsk?(): Promise<boolean>;
+  /** 系统剪贴板文本。 */
+  readClipboardText?(): Promise<string | null>;
+  writeClipboardText?(text: string): Promise<boolean>;
+  /** 区域截图并返回字节（桌面端，依赖系统截图工具）。 */
+  captureScreenshot?(): Promise<PickedFile | null>;
+  /**
+   * 系统级文件拖放。Tauri 只给路径（需再 readFile），Web 直接给字节。
+   */
+  onFileDrop?(handler: (files: readonly PickedFile[]) => void): Promise<Unsubscribe>;
 
   /** 用于注入 api-client 的持久化与凭据端口。 */
   createInstanceStorage(): InstanceStorage;
@@ -109,10 +131,13 @@ export type PlatformCapability =
   | 'file-select'
   | 'file-read'
   | 'file-save'
+  | 'file-drop'
   | 'secure-storage'
   | 'notification'
   | 'share'
+  | 'clipboard'
   | 'window-control'
+  | 'multi-window'
   | 'tray'
   | 'global-shortcut'
   | 'clipboard-watch'
@@ -123,10 +148,13 @@ export const ALL_CAPABILITIES: readonly PlatformCapability[] = [
   'file-select',
   'file-read',
   'file-save',
+  'file-drop',
   'secure-storage',
   'notification',
   'share',
+  'clipboard',
   'window-control',
+  'multi-window',
   'tray',
   'global-shortcut',
   'clipboard-watch',
@@ -139,9 +167,12 @@ export const DESKTOP_CAPABILITIES: readonly PlatformCapability[] = [
   'file-select',
   'file-read',
   'file-save',
+  'file-drop',
   'secure-storage',
   'notification',
+  'clipboard',
   'window-control',
+  'multi-window',
   'tray',
   'global-shortcut',
   'clipboard-watch',
@@ -154,7 +185,9 @@ export const MOBILE_CAPABILITIES: readonly PlatformCapability[] = [
   'file-select',
   'file-read',
   'file-save',
+  'file-drop',
   'secure-storage',
   'notification',
   'share',
+  'clipboard',
 ];

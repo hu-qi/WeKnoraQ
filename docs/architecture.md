@@ -80,14 +80,17 @@ interface PlatformAdapter {
 | file-select | ✅ | ✅ | ✅ | ✅ | ✅ |
 | file-read | ❌（selectFiles 直读字节） | ✅ | ✅ | ✅ | ✅ |
 | file-save | ✅ | ✅ | ✅ | ✅ | ✅ |
+| file-drop | ✅（HTML5 drop） | — | ✅（`tauri://drag-drop`） | ❌ | ✅ |
 | secure-storage | ❌（降级 localStorage） | ✅ | ✅ | ✅ | ✅ |
 | notification | 权限内 | ✅ | ✅ | ✅ | ✅ |
 | share | Web Share API | 部分 | ❌（前端降级复制） | ✅ | ❌ |
+| clipboard | ✅（受限，需用户手势） | — | ✅（插件） | ✅（原生侧） | ✅ |
 | window-control | ❌ | ✅ | ✅ | ❌ | ✅ |
+| multi-window | 新标签页降级 | — | ✅（`open_window`） | ❌ | ✅ |
 | tray | ❌ | — | ✅ | ❌ | ✅ |
-| global-shortcut | ❌ | — | ✅ | ❌ | ✅ |
-| folder-watch | ❌ | — | ✅（notify） | ❌ | ✅ |
-| clipboard-watch / screenshot | ❌ | — | 规划中（P1/P2） | ❌ | ❌ |
+| global-shortcut | ❌ | — | ✅（含 ⌘⇧Space 浮窗） | ❌ | ✅ |
+| folder-watch | ❌ | — | ✅（notify + 自动入库） | ❌ | ✅ |
+| screenshot | ❌ | — | ✅（系统截图工具） | ❌ | ✅（原生侧） |
 
 `assertMobileBaseline()` 用这张表反过来校验「移动端功能基线是否可达成」——
 它会让 WebAdapter 明确失败（缺 secure-storage），从而暴露降级陷阱。

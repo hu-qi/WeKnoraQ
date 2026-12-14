@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
-import { KnowledgeService, uploadPickedFiles, type KnowledgeBase } from '@weknoraq/core';
+import { onMounted, onUnmounted, ref } from 'vue';
+import {
+  KnowledgeService,
+  uploadFileList,
+  uploadPickedFiles,
+  type KnowledgeBase,
+  type UploadOutcome,
+} from '@weknoraq/core';
 import { useInstanceStore } from '../stores/instance';
 import { useChatStore } from '../stores/chat';
 import { useI18n } from '../i18n/index';
@@ -64,6 +70,18 @@ async function submitImport(): Promise<void> {
 const uploading = ref(false);
 const feedback = ref<string | null>(null);
 
+function reportOutcome(outcome: UploadOutcome): void {
+  if (outcome.uploaded.length) {
+    feedback.value = `已上传 ${outcome.uploaded.length} 个文件`;
+  }
+  if (outcome.skipped.length) {
+    error.value = `当前平台无法读取这些文件：${outcome.skipped.join('、')}`;
+  }
+  if (outcome.failed.length) {
+    error.value = outcome.failed.map((item) => `${item.name}: ${item.error}`).join('；');
+  }
+}
+
 async function pickAndUpload(): Promise<void> {
   const svc = service();
   const kbId = items.value[0]?.id;
@@ -87,16 +105,7 @@ async function pickAndUpload(): Promise<void> {
       knowledgeBaseId: kbId,
       pick: { multiple: true },
     });
-
-    if (outcome.uploaded.length) {
-      feedback.value = `已上传 ${outcome.uploaded.length} 个文件`;
-    }
-    if (outcome.skipped.length) {
-      error.value = `当前平台无法读取这些文件：${outcome.skipped.join('、')}`;
-    }
-    if (outcome.failed.length) {
-      error.value = outcome.failed.map((item) => `${item.name}: ${item.error}`).join('；');
-    }
+    reportOutcome(outcome);
     if (outcome.uploaded.length) await refresh();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -104,6 +113,49 @@ async function pickAndUpload(): Promise<void> {
     uploading.value = false;
   }
 }
+
+/** 系统级拖放：Tauri 给路径（再 readFile），浏览器直接给字节，统一走 uploadFileList。 */
+async function handleDrop(files: readonly { name: string }[]): Promise<void> {
+  const svc = service();
+  const kbId = items.value[0]?.id;
+  if (!svc || !kbId) {
+    error.value = '请先连接服务并选择一个知识库';
+    return;
+  }
+  if (!files.length) return;
+
+  uploading.value = true;
+  error.value = null;
+  feedback.value = null;
+  try {
+    const outcome = await uploadFileList({
+      platform,
+      service: svc,
+      knowledgeBaseId: kbId,
+      files: files as readonly Parameters<typeof uploadFileList>[0]['files'][number][],
+    });
+    reportOutcome(outcome);
+    if (outcome.uploaded.length) await refresh();
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    uploading.value = false;
+  }
+}
+
+let stopDrop: (() => void | Promise<void>) | null = null;
+
+onMounted(async () => {
+  await refresh();
+  stopDrop =
+    (await platform.onFileDrop?.((files) => {
+      void handleDrop(files);
+    })) ?? null;
+});
+
+onUnmounted(() => {
+  void stopDrop?.();
+});
 
 onMounted(refresh);
 </script>

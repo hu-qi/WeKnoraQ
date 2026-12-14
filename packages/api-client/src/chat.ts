@@ -99,7 +99,8 @@ export async function streamChat(options: ChatStreamOptions): Promise<SseState> 
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(client.baseUrl ? {} : {}),
+      // SSE 是独立的 fetch 调用，必须显式带上实例凭据与租户头。
+      ...client.authHeaders(),
     },
     body: JSON.stringify({
       session_id: request.sessionId,

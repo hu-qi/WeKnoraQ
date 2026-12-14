@@ -3,6 +3,7 @@ import { WeKnoraHttpClient } from '@weknoraq/api-client';
 import {
   Conversation,
   ConversationCache,
+  FolderIngestService,
   KnowledgeService,
   createAppContext,
   extractKnowledgeBases,
@@ -233,6 +234,177 @@ describe('uploadPickedFiles', () => {
     expect(outcome.failed).toHaveLength(1);
     expect(outcome.failed[0]?.name).toBe('bad.pdf');
     expect(outcome.uploaded).toEqual(['good.pdf']);
+  });
+});
+
+describe('FolderIngestService', () => {
+  interface Harness {
+    service: KnowledgeService;
+    platform: unknown;
+    emit: (paths: readonly string[]) => void;
+    uploads: string[];
+    stopped: () => boolean;
+  }
+
+  function buildHarness(options: {
+    readBytes?: Record<string, Uint8Array | null>;
+    failUploadFor?: string;
+  } = {}): Harness {
+    const uploads: string[] = [];
+    let emit: (paths: readonly string[]) => void = () => {};
+    let stopped = false;
+
+    const fetchMock = vi.fn(async () => jsonResponse({ id: 'doc' }));
+    const client = new WeKnoraHttpClient({
+      baseUrl: 'https://a.example.com',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const service = new KnowledgeService({ client });
+
+    // 记录上传了哪些文件名（拦截 uploadDocument 的成本比解析 FormData 低）。
+    const originalUpload = service.uploadDocument.bind(service);
+    service.uploadDocument = async (kbId, file) => {
+      const name = 'blob' in file ? file.name : file.name;
+      if (options.failUploadFor && name === options.failUploadFor) {
+        throw new Error('上传被拒绝');
+      }
+      uploads.push(name);
+      return originalUpload(kbId, file);
+    };
+
+    const platform = {
+      kind: 'tauri' as const,
+      supports: (capability: string) => capability === 'file-read',
+      watchFolder: async (_id: string, _path: string, handler: (event: {
+        kind: string;
+        paths: readonly string[];
+      }) => void) => {
+        emit = (paths) => handler({ kind: 'Modify', paths });
+        return async () => {
+          stopped = true;
+        };
+      },
+      readFile: async (uri: string) => {
+        const name = uri.split('/').pop() ?? uri;
+        const provided = options.readBytes?.[uri];
+        const bytes = provided === undefined ? new Uint8Array([1, 2]) : provided;
+        if (bytes === null) throw new Error('读取失败');
+        return { name, size: bytes.byteLength, mimeType: 'text/markdown', uri, bytes };
+      },
+    };
+
+    return {
+      service,
+      platform,
+      emit: (paths) => emit(paths),
+      uploads,
+      stopped: () => stopped,
+    };
+  }
+
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+  it('只入库白名单扩展名，临时文件被跳过', async () => {
+    const harness = buildHarness();
+    const events: string[] = [];
+    const ingest = new FolderIngestService({
+      platform: harness.platform as never,
+      service: harness.service,
+      knowledgeBaseId: 'kb1',
+      watchPath: '/tmp/vault',
+      onEvent: (event) => events.push(`${event.type}:${event.path}`),
+    });
+
+    await ingest.start();
+    harness.emit(['/tmp/vault/a.md', '/tmp/vault/b.tmp', '/tmp/vault/c.png']);
+    await flush();
+
+    expect(harness.uploads.sort()).toEqual(['a.md', 'c.png']);
+    expect(events).toContain('skipped:/tmp/vault/b.tmp');
+    expect(ingest.stats).toEqual({ uploaded: 2, skipped: 1, failed: 0 });
+  });
+
+  it('同一路径重复事件只入库一次', async () => {
+    const harness = buildHarness();
+    const ingest = new FolderIngestService({
+      platform: harness.platform as never,
+      service: harness.service,
+      knowledgeBaseId: 'kb1',
+      watchPath: '/tmp/vault',
+    });
+
+    await ingest.start();
+    harness.emit(['/tmp/vault/a.md']);
+    harness.emit(['/tmp/vault/a.md']);
+    await flush();
+    expect(harness.uploads).toEqual(['a.md']);
+  });
+
+  it('上传失败计入 failed，且后续事件会重试（不拉黑）', async () => {
+    const harness = buildHarness({ failUploadFor: 'bad.md' });
+    const ingest = new FolderIngestService({
+      platform: harness.platform as never,
+      service: harness.service,
+      knowledgeBaseId: 'kb1',
+      watchPath: '/tmp/vault',
+    });
+
+    await ingest.start();
+    harness.emit(['/tmp/vault/bad.md']);
+    await flush();
+    expect(ingest.stats.failed).toBe(1);
+
+    // 第二次事件应重新尝试（seen 已回滚）
+    harness.emit(['/tmp/vault/bad.md']);
+    await flush();
+    expect(ingest.stats.failed).toBe(2);
+  });
+
+  it('读取失败记为 failed，空文件记为 skipped', async () => {
+    const harness = buildHarness({
+      readBytes: { '/tmp/vault/broken.md': null, '/tmp/vault/empty.md': new Uint8Array() },
+    });
+    const ingest = new FolderIngestService({
+      platform: harness.platform as never,
+      service: harness.service,
+      knowledgeBaseId: 'kb1',
+      watchPath: '/tmp/vault',
+    });
+
+    await ingest.start();
+    harness.emit(['/tmp/vault/broken.md', '/tmp/vault/empty.md']);
+    await flush();
+
+    // 读取抛错属于失败（用户需要知道权限/文件问题）；空文件只是没内容，算跳过。
+    expect(ingest.stats.failed).toBe(1);
+    expect(ingest.stats.skipped).toBe(1);
+    expect(harness.uploads).toEqual([]);
+  });
+
+  it('stop 会取消平台订阅', async () => {
+    const harness = buildHarness();
+    const ingest = new FolderIngestService({
+      platform: harness.platform as never,
+      service: harness.service,
+      knowledgeBaseId: 'kb1',
+      watchPath: '/tmp/vault',
+    });
+
+    await ingest.start();
+    expect(ingest.isRunning).toBe(true);
+    await ingest.stop();
+    expect(ingest.isRunning).toBe(false);
+    expect(harness.stopped()).toBe(true);
+  });
+
+  it('平台不支持监听时抛错而不是静默失败', async () => {
+    const ingest = new FolderIngestService({
+      platform: { supports: () => false } as never,
+      service: buildHarness().service,
+      knowledgeBaseId: 'kb1',
+      watchPath: '/tmp/vault',
+    });
+    await expect(ingest.start()).rejects.toThrow(/不支持文件夹监听/);
   });
 });
 

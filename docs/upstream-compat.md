@@ -61,3 +61,48 @@ git checkout upstream/main -- frontend
 ```
 
 同步后在 PR 描述中记录：上游 tag/commit、本次核对结论、`endpoints.ts` 是否变化。
+
+## 契约联调（CI 内已自动化）
+
+真实实例核对之前，先用**契约联调**锁住「客户端按约定工作」这一半：
+
+```bash
+npx vitest run tests/contract.test.ts      # 7 例，跑真实 HTTP / multipart / SSE
+```
+
+`tests/support/mock-upstream.ts` 起一个最小上游（Node http，无依赖），实现
+`/api/v1/health`、知识库列表（含分页）、multipart 上传、URL 导入、`/api/v1/chat/stream`（SSE：引用 → 文本分片 → done）、
+`/api/v1/agents`，并对缺失凭据返回 401。
+
+它验证的是：地址拼接、`Authorization` / `X-Tenant-ID` 注入、查询串、
+multipart 编码（filename 与字节真的到达服务端）、SSE 逐块解析与引用收集。
+
+这一层已经抓到一个真实缺陷：`streamChat` 起初没把鉴权头带到 SSE 请求上，
+被 mock fetch 的单测完全掩盖，只有打到真实 HTTP 服务才暴露（401）。现在
+`WeKnoraHttpClient.authHeaders()` 统一提供鉴权头，SSE 与普通请求共用。
+
+## 真实实例核对（需人工执行一次）
+
+```bash
+# 只读探测，逐条打印 200/400/401/404，并给出结论
+node scripts/probe-endpoints.mjs --base-url https://your-weknora.example.com --token "$TOKEN"
+
+# 把结果直接写成 Markdown 表格，替换掉上面的「逐项核对表」
+node scripts/probe-endpoints.mjs --base-url ... --token ... --md docs/upstream-probe.md
+```
+
+脚本从 `packages/api-client/src/endpoints.ts` **解析**路径常量（不复制一份路径表），
+因此修正常量后重跑即可看到差异。判定规则：
+
+| 返回 | 含义 |
+| --- | --- |
+| 404 | 路径不存在 → 必须修正常量 |
+| 401 / 403 | 鉴权失败 → 先查 token / 租户头，不是路径问题 |
+| 400 / 422 | 路径存在，只是参数缺失（GET 了只接受 POST 的路径也算正常） |
+| 2xx | 存在且可用 |
+| 5xx | 服务端错误，与客户端契约无关 |
+
+当前状态：**契约级联调已自动化通过；真实上游实例尚未连接**（本仓库没有可用的
+WeKnora 实例与模型凭据）。接上实例后跑一次上面的 probe，把「逐项核对表」替换为
+真实结果，才能把「上游兼容」从约定升级为已验证。
+

@@ -94,6 +94,20 @@ export class WeKnoraHttpClient {
     }
   }
 
+  /** 供 SSE / 直连请求复用的鉴权头（不含 Content-Type）。 */
+  authHeaders(): Record<string, string> {
+    const headers: Record<string, string> = { ...this.options.headers };
+    const credential = this.resolveCredential();
+    if (credential) {
+      headers.Authorization = `Bearer ${credential}`;
+    }
+    const tenantId = this.options.tenantId;
+    if (tenantId) {
+      headers['X-Tenant-ID'] = tenantId;
+    }
+    return headers;
+  }
+
   /** 供 SSE / 文件下载使用的原始响应。 */
   async send(path: string, options: RequestOptions = {}): Promise<Response> {
     const fetchImpl = this.options.fetchImpl ?? globalThis.fetch;
@@ -104,18 +118,9 @@ export class WeKnoraHttpClient {
     const url = this.url(path, options.query);
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      ...this.options.headers,
+      ...this.authHeaders(),
       ...options.headers,
     };
-
-    const credential = this.resolveCredential();
-    if (credential) {
-      headers.Authorization = `Bearer ${credential}`;
-    }
-    const tenantId = this.options.tenantId;
-    if (tenantId) {
-      headers['X-Tenant-ID'] = tenantId;
-    }
 
     let body: BodyInit | undefined;
     if (options.body !== undefined && options.body !== null) {

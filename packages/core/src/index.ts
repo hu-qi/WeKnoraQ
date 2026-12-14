@@ -17,7 +17,7 @@ import {
   type SseState,
   type WeKnoraInstance,
 } from '@weknoraq/api-client';
-import type { PlatformAdapter } from '@weknoraq/platform';
+import type { PickedFile, PlatformAdapter } from '@weknoraq/platform';
 
 export interface KnowledgeBase {
   readonly id: string;
@@ -167,14 +167,27 @@ export async function uploadPickedFiles(options: {
   readonly knowledgeBaseId: string;
   readonly pick?: { multiple?: boolean; accept?: string[] };
 }): Promise<UploadOutcome> {
-  const { platform, service, knowledgeBaseId } = options;
-  const picked = await platform.selectFiles(options.pick ?? { multiple: false });
+  const picked = await options.platform.selectFiles(options.pick ?? { multiple: false });
+  return uploadFileList({ ...options, files: picked });
+}
+
+/**
+ * 上传一组已知文件（拖放、剪贴板、截图等来源）。
+ * 与 uploadPickedFiles 共用同一套「有字节就用，没字节就按 URI 读」策略。
+ */
+export async function uploadFileList(options: {
+  readonly platform: PlatformAdapter;
+  readonly service: KnowledgeService;
+  readonly knowledgeBaseId: string;
+  readonly files: readonly PickedFile[];
+}): Promise<UploadOutcome> {
+  const { platform, service, knowledgeBaseId, files } = options;
 
   const uploaded: string[] = [];
   const skipped: string[] = [];
   const failed: { name: string; error: string }[] = [];
 
-  for (const file of picked) {
+  for (const file of files) {
     try {
       let payload: UploadFilePayload | null = null;
       if (file.bytes && file.bytes.byteLength > 0) {
@@ -204,6 +217,167 @@ export async function uploadPickedFiles(options: {
   }
 
   return { uploaded, skipped, failed };
+}
+
+/**
+ * 会话快照：跨进程重启后恢复历史。
+ * 只保存可安全落盘的内容（消息、引用、sessionId），不保存凭据。
+ */
+export type IngestEventType = 'uploaded' | 'skipped' | 'failed';
+
+export interface IngestEvent {
+  readonly type: IngestEventType;
+  readonly path: string;
+  readonly reason?: string;
+}
+
+export interface FolderIngestOptions {
+  readonly platform: PlatformAdapter;
+  readonly service: KnowledgeService;
+  readonly knowledgeBaseId: string;
+  readonly watchPath: string;
+  /** 监听登记 id，可与其它监听并存。 */
+  readonly id?: string;
+  /** 允许入库的扩展名（含点，小写）。 */
+  readonly accept?: readonly string[];
+  readonly onEvent?: (event: IngestEvent) => void;
+}
+
+const DEFAULT_ACCEPT: readonly string[] = [
+  '.md',
+  '.markdown',
+  '.txt',
+  '.pdf',
+  '.docx',
+  '.pptx',
+  '.xlsx',
+  '.csv',
+  '.json',
+  '.html',
+  '.png',
+  '.jpg',
+  '.jpeg',
+];
+
+/** 编辑器临时文件与半成品下载不应触发入库。 */
+const IGNORED_SUFFIX: readonly string[] = ['.tmp', '.swp', '.swx', '.part', '.crdownload', '~'];
+
+/** 去重窗口：同一个路径在短时间内多次事件只处理一次。 */
+const SEEN_LIMIT = 500;
+
+/**
+ * 文件夹监听 → 自动入库。
+ *
+ * 监听本身很吵（保存一次会产生多个事件），因此这里做三件事：
+ * 1. 扩展名白名单 + 临时文件过滤；
+ * 2. 路径去重（保留最近 500 条）；
+ * 3. 串行队列——避免并发上传把服务端打满，也保证事件顺序可预期。
+ */
+export class FolderIngestService {
+  private readonly options: FolderIngestOptions;
+  private readonly seen = new Set<string>();
+  private queue: Promise<void> = Promise.resolve();
+  private stopWatch: (() => void | Promise<void>) | null = null;
+  private running = false;
+  private uploaded = 0;
+  private skipped = 0;
+  private failed = 0;
+
+  constructor(options: FolderIngestOptions) {
+    this.options = options;
+  }
+
+  get isRunning(): boolean {
+    return this.running;
+  }
+
+  get stats(): { uploaded: number; skipped: number; failed: number } {
+    return { uploaded: this.uploaded, skipped: this.skipped, failed: this.failed };
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    const watch = this.options.platform.watchFolder;
+    if (!watch) throw new Error('当前平台不支持文件夹监听');
+
+    this.stopWatch = await watch.call(
+      this.options.platform,
+      this.options.id ?? 'ingest',
+      this.options.watchPath,
+      (event) => {
+        for (const path of event.paths) this.enqueue(path);
+      },
+    );
+    this.running = true;
+  }
+
+  async stop(): Promise<void> {
+    await this.stopWatch?.();
+    this.stopWatch = null;
+    this.running = false;
+  }
+
+  private enqueue(path: string): void {
+    this.queue = this.queue.then(() => this.ingest(path)).catch(() => undefined);
+  }
+
+  private async ingest(path: string): Promise<void> {
+    if (!this.allowed(path)) {
+      this.skipped += 1;
+      this.emit({ type: 'skipped', path, reason: '不在白名单或为临时文件' });
+      return;
+    }
+    if (this.seen.has(path)) return;
+    this.remember(path);
+
+    const platform = this.options.platform;
+    if (!platform.readFile || !platform.supports('file-read')) {
+      this.skipped += 1;
+      this.emit({ type: 'skipped', path, reason: '平台不支持按路径读取' });
+      return;
+    }
+
+    try {
+      const file = await platform.readFile(path);
+      if (!file.bytes || file.bytes.byteLength === 0) {
+        this.skipped += 1;
+        this.emit({ type: 'skipped', path, reason: '文件为空或读取失败' });
+        return;
+      }
+      await this.options.service.uploadDocument(this.options.knowledgeBaseId, {
+        name: file.name,
+        bytes: file.bytes,
+        mimeType: file.mimeType,
+      });
+      this.uploaded += 1;
+      this.emit({ type: 'uploaded', path });
+    } catch (cause) {
+      this.failed += 1;
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      this.emit({ type: 'failed', path, reason });
+      // 失败不拉黑：用户可能只是暂时没权限，下次事件应重试。
+      this.seen.delete(path);
+    }
+  }
+
+  private allowed(path: string): boolean {
+    const lower = path.toLowerCase();
+    if (IGNORED_SUFFIX.some((suffix) => lower.endsWith(suffix))) return false;
+    const accept = this.options.accept ?? DEFAULT_ACCEPT;
+    return accept.some((extension) => lower.endsWith(extension));
+  }
+
+  private remember(path: string): void {
+    this.seen.add(path);
+    if (this.seen.size > SEEN_LIMIT) {
+      const oldest = this.seen.values().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+  }
+
+  private emit(event: IngestEvent): void {
+    this.options.onEvent?.(event);
+  }
 }
 
 /**

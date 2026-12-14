@@ -144,6 +144,66 @@ export class WebAdapter implements PlatformAdapter {
 
   async close(): Promise<void> {}
 
+  /** 鸿蒙/Web 只有单窗口：用新标签页降级，路由保持一致。 */
+  async openWindow(request: { label: string; title: string; route: string }): Promise<boolean> {
+    if (typeof window === 'undefined') return false;
+    const target = `#${request.route.replace(/^#/, '')}`;
+    window.open(`.${target}`, request.label, 'noopener,noreferrer');
+    return true;
+  }
+
+  async readClipboardText(): Promise<string | null> {
+    const nav = globalThis.navigator as Navigator | undefined;
+    if (!nav?.clipboard?.readText) return null;
+    try {
+      return await nav.clipboard.readText();
+    } catch {
+      // 无用户手势或未授权时浏览器会拒绝，交给调用方提示。
+      return null;
+    }
+  }
+
+  async writeClipboardText(text: string): Promise<boolean> {
+    const nav = globalThis.navigator as Navigator | undefined;
+    if (!nav?.clipboard?.writeText) return false;
+    try {
+      await nav.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 浏览器原生的 HTML5 拖放：直接拿 File 对象，因此带字节。 */
+  async onFileDrop(handler: (files: readonly PickedFile[]) => void): Promise<() => void> {
+    if (typeof document === 'undefined') return () => {};
+
+    const onDragOver = (event: DragEvent) => {
+      event.preventDefault();
+    };
+    const onDrop = async (event: DragEvent) => {
+      event.preventDefault();
+      const dropped = [...(event.dataTransfer?.files ?? [])];
+      if (!dropped.length) return;
+      const files = await Promise.all(
+        dropped.map(async (file) => ({
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || guessMime(file.name),
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      );
+      handler(files);
+    };
+
+    document.addEventListener('dragover', onDragOver);
+    document.addEventListener('drop', onDrop);
+    return () => {
+      document.removeEventListener('dragover', onDragOver);
+      document.removeEventListener('drop', onDrop);
+    };
+  }
+
   createStorage(scope: string): InstanceStorage {
     const key = `${this.namespace}.${scope}`;
     return {

@@ -8,18 +8,28 @@ pub mod commands;
 pub mod enhancements;
 
 use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::Shortcut;
 
 pub fn run() {
+    // 快捷提问的默认加速键在原生侧直接处理，浮窗不必等前端加载完才能唤起。
+    let quick_ask: Option<Shortcut> = enhancements::QUICK_ASK_ACCELERATOR.parse().ok();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
+                .with_handler(move |app, shortcut, event| {
                     // 只在按下时通知，避免松开事件造成双触发。
-                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        let _ = app.emit(enhancements::SHORTCUT_EVENT, shortcut.to_string());
+                    if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
                     }
+                    if quick_ask.is_some_and(|expected| expected == *shortcut) {
+                        let _ = enhancements::toggle_quick_ask(app.clone());
+                        return;
+                    }
+                    let _ = app.emit(enhancements::SHORTCUT_EVENT, shortcut.to_string());
                 })
                 .build(),
         )
@@ -44,7 +54,13 @@ pub fn run() {
             enhancements::unregister_shortcut,
             enhancements::watch_folder_start,
             enhancements::watch_folder_stop,
+            enhancements::open_window,
+            enhancements::toggle_quick_ask,
+            enhancements::clipboard_read,
+            enhancements::clipboard_write,
+            enhancements::capture_screenshot,
         ])
+        .on_window_event(|window, event| enhancements::handle_window_event(window, event))
         .setup(|app| {
             // 首次启动时确保应用数据目录存在，避免 secure_* / store_* 首写失败。
             if let Ok(dir) = app.path().app_data_dir() {
@@ -53,6 +69,13 @@ pub fn run() {
             // 托盘属于增强能力：初始化失败（例如 Linux 缺少 appindicator）不应拖垮主窗口。
             if let Err(error) = enhancements::build_tray(app.handle()) {
                 eprintln!("托盘初始化失败（功能降级）: {error}");
+            }
+            // 注册快捷提问默认键；被其它应用占用时只告警。
+            if let Err(error) = enhancements::register_shortcut(
+                app.handle().clone(),
+                enhancements::QUICK_ASK_ACCELERATOR.to_string(),
+            ) {
+                eprintln!("快捷提问快捷键注册失败（功能降级）: {error}");
             }
             Ok(())
         })

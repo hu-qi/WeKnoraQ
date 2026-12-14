@@ -8,7 +8,7 @@
  */
 
 import type { InstanceStorage, SecretsVault } from '@weknoraq/api-client';
-import { assertFileSize, guessMime, toBytes, toPickedFile } from './files';
+import { assertFileSize, baseName, guessMime, toBytes, toPickedFile } from './files';
 import {
   DESKTOP_CAPABILITIES,
   type NotificationPayload,
@@ -215,6 +215,73 @@ export class TauriAdapter implements PlatformAdapter {
     return async () => {
       await off();
       await this.invoke('watch_folder_stop', { id });
+    };
+  }
+
+  async openWindow(request: {
+    label: string;
+    title: string;
+    route: string;
+    width?: number;
+    height?: number;
+  }): Promise<boolean> {
+    const label = await this.invoke('open_window', {
+      label: request.label,
+      title: request.title,
+      route: request.route,
+      width: request.width ?? null,
+      height: request.height ?? null,
+    });
+    return typeof label === 'string';
+  }
+
+  async toggleQuickAsk(): Promise<boolean> {
+    const visible = await this.invoke('toggle_quick_ask');
+    return visible === true;
+  }
+
+  async readClipboardText(): Promise<string | null> {
+    const text = await this.invoke('clipboard_read');
+    return typeof text === 'string' ? text : null;
+  }
+
+  async writeClipboardText(text: string): Promise<boolean> {
+    await this.invoke('clipboard_write', { text });
+    return true;
+  }
+
+  async captureScreenshot(): Promise<PickedFile | null> {
+    const raw = await this.invoke('capture_screenshot');
+    const bytes = toBytes(raw);
+    assertFileSize(bytes);
+    return {
+      name: `screenshot-${Date.now()}.png`,
+      size: bytes.byteLength,
+      mimeType: 'image/png',
+      bytes,
+    };
+  }
+
+  /** Tauri 的拖放事件只给路径，调用方需再用 readFile 取字节。 */
+  async onFileDrop(handler: (files: readonly PickedFile[]) => void): Promise<() => Promise<void>> {
+    if (!this.listen) return async () => {};
+    const off = await this.listen('tauri://drag-drop', (payload) => {
+      const record = (payload ?? {}) as { paths?: unknown };
+      const paths = Array.isArray(record.paths)
+        ? record.paths.filter((item): item is string => typeof item === 'string')
+        : [];
+      if (!paths.length) return;
+      handler(
+        paths.map((path) => ({
+          name: baseName(path),
+          size: 0,
+          mimeType: guessMime(path),
+          uri: path,
+        })),
+      );
+    });
+    return async () => {
+      await off();
     };
   }
 

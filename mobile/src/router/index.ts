@@ -7,6 +7,11 @@ import MobileLayout from '../layouts/MobileLayout.vue';
  */
 const routes: RouteRecordRaw[] = [
   {
+    path: '/quick',
+    name: 'quick',
+    component: () => import('../views/QuickAskView.vue'),
+  },
+  {
     path: '/connect',
     name: 'connect',
     component: () => import('../views/ConnectView.vue'),

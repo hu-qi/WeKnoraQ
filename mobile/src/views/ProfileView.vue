@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { FolderIngestService, KnowledgeService } from '@weknoraq/core';
 import { useInstanceStore } from '../stores/instance';
 import { useChatStore } from '../stores/chat';
 import { useI18n, type Locale } from '../i18n/index';
@@ -108,6 +109,151 @@ async function toggleWatch(): Promise<void> {
   }
 }
 
+const canWindow = computed(() => platform.supports('multi-window'));
+const canQuickAsk = computed(() => platform.supports('global-shortcut'));
+const canClipboard = computed(() => platform.supports('clipboard'));
+const canScreenshot = computed(() => platform.supports('screenshot'));
+const notice = ref<string | null>(null);
+
+async function openChatWindow(): Promise<void> {
+  const opened = await platform.openWindow?.({
+    label: 'weknoraq-chat',
+    title: 'WeKnoraQ · 对话',
+    route: '#/chat',
+    width: 1200,
+    height: 820,
+  });
+  if (!opened) error.value = '当前平台不支持多窗口（Web 会降级为新标签页）';
+}
+
+async function openQuickAsk(): Promise<void> {
+  const visible = await platform.toggleQuickAsk?.();
+  if (visible === undefined) error.value = '当前平台不支持快捷问答浮窗';
+}
+
+function targetKnowledgeBaseId(): string | null {
+  return chat.selectedKnowledgeBaseIds[0] ?? chat.knowledgeBases[0]?.id ?? null;
+}
+
+async function knowledgeService(): Promise<KnowledgeService | null> {
+  const client = instanceStore.client;
+  return client ? new KnowledgeService({ client }) : null;
+}
+
+/** 剪贴板采集：URL 走导入接口，其它文本按 Markdown 存成文档。 */
+async function importFromClipboard(): Promise<void> {
+  error.value = null;
+  notice.value = null;
+  const text = (await platform.readClipboardText?.()) ?? '';
+  if (!text.trim()) {
+    error.value = '剪贴板为空或未授权';
+    return;
+  }
+  const kbId = targetKnowledgeBaseId();
+  const service = await knowledgeService();
+  if (!kbId || !service) {
+    error.value = '请先连接服务并选择一个知识库';
+    return;
+  }
+
+  try {
+    if (/^https?:\/\//i.test(text.trim())) {
+      await service.importUrl(kbId, text.trim());
+      notice.value = '已从剪贴板导入链接';
+    } else {
+      await service.uploadDocument(kbId, {
+        name: `clipboard-${Date.now()}.md`,
+        bytes: new TextEncoder().encode(text),
+        mimeType: 'text/markdown',
+      });
+      notice.value = '已把剪贴板内容存为笔记';
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+/** 截图采集：区域截图后直接作为图片文档入库。 */
+async function importScreenshot(): Promise<void> {
+  error.value = null;
+  notice.value = null;
+  const shot = await platform.captureScreenshot?.();
+  if (!shot?.bytes) {
+    error.value = '截图被取消，或当前平台/系统缺少截图工具';
+    return;
+  }
+  const kbId = targetKnowledgeBaseId();
+  const service = await knowledgeService();
+  if (!kbId || !service) {
+    error.value = '请先连接服务并选择一个知识库';
+    return;
+  }
+  try {
+    await service.uploadDocument(kbId, {
+      name: shot.name,
+      bytes: shot.bytes,
+      mimeType: shot.mimeType,
+    });
+    notice.value = '截图已入库';
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+/* ── 文件夹监听自动入库 ─────────────────────────────────────────── */
+const autoIngest = ref(false);
+const ingestStats = ref({ uploaded: 0, skipped: 0, failed: 0 });
+let ingestService: FolderIngestService | null = null;
+
+async function toggleAutoIngest(): Promise<void> {
+  error.value = null;
+  notice.value = null;
+
+  if (autoIngest.value) {
+    await ingestService?.stop();
+    ingestService = null;
+    autoIngest.value = false;
+    notice.value = '已停止自动入库';
+    return;
+  }
+
+  const kbId = targetKnowledgeBaseId();
+  const service = await knowledgeService();
+  const path = watchPath.value.trim();
+  if (!kbId) {
+    error.value = '请先在对话页选择一个知识库作为入库目标';
+    return;
+  }
+  if (!service) {
+    error.value = '请先连接服务';
+    return;
+  }
+  if (!path) {
+    error.value = '请填写要监听的目录绝对路径';
+    return;
+  }
+
+  try {
+    ingestService = new FolderIngestService({
+      platform,
+      service,
+      knowledgeBaseId: kbId,
+      watchPath: path,
+      onEvent: (event) => {
+        recentChanges.value = [event.path, ...recentChanges.value].slice(0, 5);
+        ingestStats.value = ingestService?.stats ?? ingestStats.value;
+        if (event.type === 'uploaded') notice.value = `已入库：${event.path}`;
+        if (event.type === 'failed') error.value = `${event.path}: ${event.reason ?? '失败'}`;
+      },
+    });
+    await ingestService.start();
+    autoIngest.value = true;
+    notice.value = '自动入库已开启';
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
 void platform.getVersion().then((value) => {
   version.value = value;
 });
@@ -197,7 +343,10 @@ void platform.getVersion().then((value) => {
         </t-button>
       </div>
 
-      <div v-if="canShortcut || canWatchFolder" class="wkq-card">
+      <div
+        v-if="canShortcut || canWatchFolder || canWindow || canClipboard || canScreenshot"
+        class="wkq-card"
+      >
         <div class="profile__row">
           <span>桌面增强</span>
           <span class="wkq-muted">P1</span>
@@ -212,6 +361,34 @@ void platform.getVersion().then((value) => {
             @click="toggleShortcut"
           >
             {{ shortcutRegistered ? '已注册 ⌘⇧K' : '注册 ⌘⇧K' }}
+          </t-button>
+        </div>
+
+        <div v-if="canWindow" class="profile__row">
+          <span>独立窗口</span>
+          <t-button size="extra-small" variant="outline" @click="openChatWindow">
+            新窗口打开对话
+          </t-button>
+        </div>
+
+        <div v-if="canQuickAsk" class="profile__row">
+          <span>快捷问答浮窗</span>
+          <t-button size="extra-small" variant="outline" @click="openQuickAsk">
+            ⌘⇧Space 唤起
+          </t-button>
+        </div>
+
+        <div v-if="canClipboard" class="profile__row">
+          <span>剪贴板采集</span>
+          <t-button size="extra-small" variant="outline" @click="importFromClipboard">
+            从剪贴板入库
+          </t-button>
+        </div>
+
+        <div v-if="canScreenshot" class="profile__row">
+          <span>截图问答</span>
+          <t-button size="extra-small" variant="outline" @click="importScreenshot">
+            区域截图入库
           </t-button>
         </div>
 
@@ -234,8 +411,25 @@ void platform.getVersion().then((value) => {
           <ul v-if="recentChanges.length" class="profile__changes">
             <li v-for="(item, index) in recentChanges" :key="index">{{ item }}</li>
           </ul>
+
+          <div class="profile__row">
+            <span>自动入库</span>
+            <t-button
+              size="extra-small"
+              variant="outline"
+              :theme="autoIngest ? 'warning' : 'primary'"
+              @click="toggleAutoIngest"
+            >
+              {{ autoIngest ? '停止自动入库' : '开启自动入库' }}
+            </t-button>
+          </div>
+          <p v-if="autoIngest || ingestStats.uploaded" class="wkq-muted profile__stats">
+            入库 {{ ingestStats.uploaded }} · 跳过 {{ ingestStats.skipped }} · 失败
+            {{ ingestStats.failed }}
+          </p>
         </template>
 
+        <p v-if="notice" class="profile__notice">{{ notice }}</p>
         <p v-if="error" class="profile__error">{{ error }}</p>
       </div>
     </div>
@@ -328,5 +522,15 @@ void platform.getVersion().then((value) => {
   margin: 8px 0 0;
   font-size: 12px;
   color: #d54941;
+}
+
+.profile__notice {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #059669;
+}
+
+.profile__stats {
+  margin: 4px 0 0;
 }
 </style>
